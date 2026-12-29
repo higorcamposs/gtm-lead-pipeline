@@ -1,0 +1,13 @@
+.env*
+!.env.example
+*.pem
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+node_modules/
+*.log
+
+.ruff_cache/
+*.key
+*.p12

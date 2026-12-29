@@ -1,0 +1,17 @@
+**
+!requirements.txt
+!app/
+!app/*.py
+!data/
+!data/*.csv
+!data/*.sql
+!static/
+!static/*.html
+!static/*.js
+!static/*.css
+!tests/
+!tests/*.py
+**/__pycache__
+**/*.pyc
+**/.env*
+**/.DS_Store

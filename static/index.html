@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Fluxo GTM · Operações</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <aside>
+      <div class="brand">
+        <svg width="34" height="34" viewBox="0 0 34 34" fill="none">
+          <rect x="1" y="1" width="32" height="32" rx="10" fill="#7165fc" />
+          <path
+            d="M8 11h12l5-4M8 17h9l6-5M8 23h6l6-5"
+            stroke="white"
+            stroke-width="3.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          /></svg
+        >Fluxo <b>GTM</b>
+      </div>
+      <nav id="nav"></nav>
+      <div class="foot">
+        <div class="sim"><b id="mode">Agente simulado</b><small>Canal de resposta simulado</small></div>
+        <div class="profile">
+          <span>GT</span>
+          <div>Operação B2B<small>Ambiente local</small></div>
+        </div>
+      </div>
+    </aside>
+    <div class="page">
+      <header>
+        <div id="crumb"></div>
+        <div class="tools">
+          <span id="live">Conectando</span
+          ><select id="batch" aria-label="Lote de dados"></select
+          ><button id="refresh" title="Atualizar dados" aria-label="Atualizar dados"></button>
+        </div>
+      </header>
+      <main>
+        <div class="heading">
+          <div>
+            <h1 id="title">Visão geral</h1>
+            <p id="sub"></p>
+          </div>
+          <button class="primary" id="play">Reproduzir 20 eventos</button>
+        </div>
+        <div id="notice" role="status"></div>
+        <div id="content">Carregando dados…</div>
+      </main>
+    </div>
+    <dialog id="drawer"></dialog>
+    <script src="/app.js"></script>
+  </body>
+</html>

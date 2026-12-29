@@ -1,0 +1,8 @@
+services:
+  api:
+    environment:
+      AGENT_MODE: glm
+  worker:
+    environment:
+      AGENT_MODE: glm
+      HETZNER_INFERENCE_TOKEN: ${HETZNER_INFERENCE_TOKEN:?Configure o token no .env local}

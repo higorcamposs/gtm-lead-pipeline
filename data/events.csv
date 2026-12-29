@@ -1,0 +1,21 @@
+id_evento;canal;email;empresa_dominio;utm_source;utm_campaign;horario;observacao
+E01;LP;ana@alfaexemplo.com.br;alfaexemplo.com.br;google;b2b_busca;09:00;
+E02;Meta;bruno@betaexemplo.com.br;betaexemplo.com.br;facebook;;09:02;utm incompleta
+E03;WhatsApp;;alfaexemplo.com.br;;;09:05;sem email, mesmo domínio de E01
+E04;App;carla@gamaexemplo.com.br;gamaexemplo.com.br;;;09:07;self-signup sem origem
+E05;LP;bruno@betaexemplo.com.br;betaexemplo.com.br;facebook;meta_b2b;09:10;duplicado de E02
+E06;Meta;diego@deltaexemplo.com.br;deltaexemplo.com.br;facebook;meta_b2b;09:12;enriquecimento retornou 429
+E07;LP;elisa@exemploimob.com.br;exemploimob.com.br;google;imob_busca;09:15;
+E08;WhatsApp;elisa@exemploimob.com.br;exemploimob.com.br;;;09:16;duplicado de E07
+E09;App;fabio@zetaexemplo.com.br;zetaexemplo.com.br;linkedin;;09:20;
+E10;Meta;gisele@etaexemplo.com.br;etaexemplo.com.br;;meta_b2b;09:22;utm incompleta
+E11;LP;hugo@thetaexemplo.com.br;thetaexemplo.com.br;google;b2b_busca;09:25;enriquecimento retornou 429
+E12;LP;ANA@alfaexemplo.com.br;alfaexemplo.com.br;google;b2b_busca;09:27;duplicado de E01 com caixa diferente
+E13;WhatsApp;ivone@exemploimob2.com.br;exemploimob2.com.br;;;09:30;
+E14;Meta;joao@kappaexemplo.com.br;kappaexemplo.com.br;facebook;meta_b2b;09:33;
+E15;App;;zetaexemplo.com.br;;;09:35;sem email, mesmo domínio de E09
+E16;LP;laura@lambdaexemplo.com.br;lambdaexemplo.com.br;google;;09:40;utm incompleta
+E17;Meta;marcos@muexemplo.com.br;muexemplo.com.br;facebook;meta_b2b;09:42;
+E18;WhatsApp;nina@nuexemplo.com.br;nuexemplo.com.br;;;09:45;
+E19;LP;joao@kappaexemplo.com.br;kappaexemplo.com.br;google;b2b_busca;09:50;duplicado de E14
+E20;App;otavio@omiexemplo.com.br;omiexemplo.com.br;;;09:55;self-signup sem origem
