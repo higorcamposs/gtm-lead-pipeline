@@ -57,12 +57,16 @@ def log(c, key, kind, detail, alert=False):
 
 
 def review(c, key, reason):
-    c.execute(
-        """INSERT INTO reviews(run_id,contact,reason) VALUES (%s,%s,%s)
-                 ON CONFLICT DO NOTHING""",
-        (*key, reason),
+    # A mesma tarefa reúne os motivos distintos na ordem em que surgiram.
+    saved = c.execute(
+        """INSERT INTO reviews(run_id,contact,reason,reasons) VALUES (%s,%s,%s,ARRAY[%s]::text[])
+           ON CONFLICT (run_id,contact) DO UPDATE
+           SET reasons=array_append(reviews.reasons, EXCLUDED.reason)
+           WHERE NOT (EXCLUDED.reason=ANY(reviews.reasons))""",
+        (*key, reason, reason),
     )
-    log(c, key, "Revisão", reason, True)
+    if saved.rowcount:
+        log(c, key, "Revisão", reason, True)
 
 
 def policy(c, event):
@@ -205,6 +209,7 @@ def ingest(c, run, e, scenario="normal", received=None):
         (*key, e.id_evento, funnel, stage, state, why, eligible, received, due),
     ).fetchone()
     if not lead:
+        # O novo toque fica em events. A triagem permanece ligada ao first_event.
         log(
             c,
             key,

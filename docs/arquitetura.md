@@ -31,6 +31,14 @@ O PostgreSQL centraliza o histórico de eventos, contatos, recibos, decisões e 
 - **Negócio.** Preservar os IDs do CRM. Se um e-mail aparecer em Key Accounts e Pipe Imobiliária, suspender a abordagem até validar negócio ativo e proprietário. Dois colegas no mesmo domínio podem estar em funis diferentes. Um descarte tem prioridade de bloqueio. No caso de Elisa, os dois negócios estão no mesmo funil e há divergência de estágio.
 - **Atribuição.** O painel ordena os toques por horário e ID. Em E14 e E19, Facebook é a primeira origem e Google a última. A campanha de E05 não preenche retroativamente a lacuna de E02. Para vários dias, o evento precisaria incluir data e fuso.
 
+## O que muda no segundo toque
+
+A triagem usa o primeiro evento aceito para aquele contato no lote (`first_event`). O histórico de atribuição segue o horário dos eventos. Se uma entrega chegar fora de ordem, esses dois critérios podem apontar para eventos diferentes.
+
+Bruno entrou pelo Meta em E02 sem campanha. Em E05, a landing page registrou `meta_b2b`. Mesmo que os dois eventos já estejam disponíveis quando o worker começar, o agente recebe `canal=Meta` e `utm_completa=false`. E05 fica no histórico sem alterar a decisão, reiniciar o SLA, gerar outro recibo ou chamar o agente outra vez.
+
+Essa regra evita abordar duas vezes quem só mudou de canal. Uma limitação é que um novo pedido explícito de reunião também não dispara requalificação automática. Em produção, eu encaminharia esse sinal ao responsável para validar a intenção, o negócio ativo e eventuais bloqueios antes de uma nova abordagem.
+
 ## Dois controles de prazo
 
 | Controle | Quem entra | O que encerra o prazo |
@@ -41,6 +49,8 @@ O PostgreSQL centraliza o histórico de eventos, contatos, recibos, decisões e 
 Nos webhooks, ambos usam a entrada como referência. Adotei 15 minutos também como limite interno da demonstração. Aos 12 minutos, o monitor alerta sobre recibos ausentes e passa triagens travadas para revisão, invalidando a reserva do worker. Aos 15, sinaliza separadamente cada pendência que continua aberta. Uma revisão vencida não altera o SLA de uma resposta pontual.
 
 O recibo é gravado na transação de entrada, antes de consultar a IA. O laboratório usa tempo virtual de dois segundos ou 12 minutos no cenário de contingência. O webhook usa o relógio do servidor. O monitor observa filas paradas por lote em ambos os modos e aplica os prazos reais somente a webhooks.
+
+Cada contato tem uma tarefa de revisão por lote. Motivos distintos ficam na mesma tarefa, na ordem em que surgiram. Repetir o mesmo motivo não gera outro alerta de revisão. Ao atualizar um banco existente, o sistema recupera os motivos da trilha de execução e mantém as conclusões já registradas.
 
 ## Falhas e limites
 

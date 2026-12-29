@@ -43,3 +43,13 @@ CREATE TABLE IF NOT EXISTS quarantine (
 -- Colunas posteriores à primeira versão. Preservam o volume de quem já executou o projeto.
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS porte text, ADD COLUMN IF NOT EXISTS segmento text;
 ALTER TABLE trace ADD COLUMN IF NOT EXISTS delivered_at timestamptz;
+
+-- A coluna reason preserva o motivo de abertura. Recupera também as revisões
+-- dos lotes antigos, em ordem de ocorrência, sem reabrir tarefas concluídas.
+ALTER TABLE reviews ADD COLUMN IF NOT EXISTS reasons text[];
+UPDATE reviews v SET reasons = array_prepend(v.reason, ARRAY(
+    SELECT t.detail FROM trace t
+    WHERE t.run_id=v.run_id AND t.contact=v.contact AND t.kind='Revisão'
+      AND t.detail<>v.reason
+    GROUP BY t.detail ORDER BY min(t.id)
+)) WHERE v.reasons IS NULL;

@@ -770,3 +770,31 @@ form input {
 .summary p {
   margin-top: 3px;
 }
+
+.reasons {
+  padding-left: 18px;
+  margin: 0;
+  line-height: 1.5;
+}
+.reasons li + li {
+  margin-top: 4px;
+}
+.reasons li::marker {
+  color: var(--purple);
+}
+.touch-info {
+  margin-bottom: 14px;
+}
+.accounts td,
+.accounts th {
+  padding-inline: 12px;
+}
+.accounts td.wrap {
+  min-width: 125px;
+}
+.quality {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 160px;
+}

@@ -206,6 +206,12 @@ function home() {
  ${metric("Revisão humana", openCount(), reviewInfo, "inbox", 2)}
  </div><div class="grid charts">${chart()}${donut()}</div><div class="card"><div class="split bar"><h2>Atividade recente</h2>${jump("board", "Ver pipeline")}</div>${leadTable(recent.slice(0, 6))}</div><p>O SLA mede a confirmação simulada por contato elegível. A revisão humana tem prazo interno separado.</p>`;
 }
+function reviewReasons(lead) {
+  const reasons = lead.review_reasons || [lead.review];
+  if (reasons.length === 1) return esc(reasons[0]);
+  return `<ul class="reasons">${reasons.map((reason) => `<li>${esc(reason)}</li>`).join("")}</ul>`;
+}
+
 function board(reviews = false) {
   const list = data.leads.filter(
     (l) =>
@@ -244,7 +250,7 @@ function board(reviews = false) {
   if (reviews)
     return (
       controls +
-      `<div class="card">${table(["Contato", "Motivo", "Situação", ""], list.map((l) => `<tr ${keyed(l)}><td>${person(l)}</td><td class="wrap">${esc(l.review)}${run === "webhook" && openReview(l) ? `<small>Revisar até ${clock(l.due_at)}</small>` : ""}</td><td>${status(l)}</td><td>${icon("arrow")}</td></tr>`).join(""))}</div>` +
+      `<div class="card">${table(["Contato", "Motivos da revisão", "Situação", ""], list.map((l) => `<tr ${keyed(l)}><td>${person(l)}</td><td class="wrap">${reviewReasons(l)}${run === "webhook" && openReview(l) ? `<small>Revisar até ${clock(l.due_at)}</small>` : ""}</td><td>${status(l)}</td><td>${icon("arrow")}</td></tr>`).join(""))}</div>` +
       heldCard
     );
   if (layout === "Tabela") return controls + `<div class="card">${leadTable(list)}</div>`;
@@ -278,6 +284,27 @@ function pulse() {
  ${table(["Execução local", "Contato", "Etapa", "Detalhe", "Canal de alerta"], items.map((t) => `<tr ${t.contact ? `data-key="${esc(t.contact)}" tabindex="0"` : ""}><td>${clock(t.created_at)}</td><td>${esc(t.contact || "Lote")}</td><td>${pill(t.kind, t.alert ? "orange" : "blue")}</td><td class="wrap">${esc(t.detail)}</td><td>${t.delivered_at ? pill("Enviado", "green") : "—"}</td></tr>`).join(""))}</div>`;
 }
 
+function coverage(r) {
+  return pill(r.coverage, r.coverage === "Nas três bases" ? "blue" : "gray");
+}
+
+function quality(r) {
+  const flags = r.quality_flags;
+  return `<div class="quality">${
+    flags.length ? flags.map((flag) => pill(flag, "orange")).join("") : pill("Sem alertas", "green")
+  }</div>`;
+}
+
+function accountRow(r, i) {
+  return `<tr>
+    <td><button class="link" data-domain="${i}">${esc(r.domain)}</button><small>${esc(r.pipelines || r.sheet_pipelines || "A definir")}</small></td>
+    <td>${coverage(r)}</td><td>${quality(r)}</td>
+    <td>${r.events}<small>${esc(r.ids)}</small></td>
+    <td class="wrap">${esc(r.stages || "—")}</td>
+    <td class="wrap">${esc(r.statuses || "—")}</td>
+  </tr>`;
+}
+
 function match() {
   const a = data.accounts,
     n = (k) => a.reduce((s, r) => s + Number(r[k]), 0),
@@ -287,8 +314,8 @@ function match() {
  ${metric("Registros no CRM", crm, a.filter((r) => r.crm).length + " domínios únicos", "people", 3)}
  ${metric("Linhas na planilha", sheet, a.filter((r) => r.sheet).length + " domínios únicos", "board", 1)}
  ${metric("Diferença bruta", crm ? Math.round(((sheet - crm) / crm) * 100) + "%" : "—", "(planilha − CRM) / CRM", "match", 2)}</div>
- <div class="card"><div class="bar"><h2>Conferência por conta</h2><p>Presença nas três fontes não garante equivalência dos estágios. Clique em um domínio para ver os vínculos.</p></div>
- ${table(["Domínio", "Eventos", "CRM", "Planilha", "Resultado"], a.map((r, i) => `<tr><td><button class="link" data-domain="${i}">${esc(r.domain)}</button><small>${esc(r.pipelines || r.sheet_pipelines || "A definir")}</small></td><td>${r.events}<small>${esc(r.ids)}</small></td><td class="wrap">${esc(r.stages || "—")}</td><td class="wrap">${esc(r.statuses || "—")}</td><td>${pill(r.status, r.status === "Nas três bases" ? "green" : r.status === "Só eventos" ? "violet" : "orange")}</td></tr>`).join(""))}</div>`;
+ <div class="card accounts"><div class="bar"><h2>Conferência por conta</h2><p>Cobertura indica onde a conta aparece. Qualidade destaca pendências nas fontes disponíveis. Compare os estágios nas colunas do CRM e da planilha.</p></div>
+ ${table(["Domínio", "Cobertura", "Qualidade dos dados", "Eventos", "CRM", "Planilha"], a.map(accountRow).join(""))}</div>`;
 }
 
 function lab() {
@@ -314,7 +341,8 @@ function domain(i) {
     leads = data.leads.filter((l) => eventsFor(l).some((e) => e.empresa_dominio === r.domain));
   drawer(
     r.domain,
-    `<div class="note violet">${esc(r.status)}</div>${line("CRM", r.stages)}${line("Operação", r.statuses)}${line("Eventos", r.ids)}${line("UTM incompleta", r.partial_utm)}${line("Sem origem no CRM", r.no_source)}<h3>Contatos e identidades pendentes</h3>${leads.map((l) => `<button class="deal" ${keyed(l)}>${person(l)}</button>`).join("") || "<p>Sem vínculo de evento neste lote.</p>"}`,
+    `<h3>Cobertura</h3>${coverage(r)}<h3>Qualidade dos dados</h3>${quality(r)}
+    ${line("Eventos sem e-mail", r.unidentified)}${line("CRM", r.stages)}${line("Operação", r.statuses)}${line("Eventos", r.ids)}${line("UTM incompleta", r.partial_utm)}${line("Sem origem no CRM", r.no_source)}<h3>Contatos e identidades pendentes</h3>${leads.map((l) => `<button class="deal" ${keyed(l)}>${person(l)}</button>`).join("") || "<p>Sem vínculo de evento neste lote.</p>"}`,
   );
 }
 function heldDetail(q) {
@@ -336,11 +364,12 @@ function detail(key) {
   const trail = (a, b) => `<div class="timeline">${esc(a)}<p>${esc(b)}</p></div>`;
   drawer(
     pretty(l),
-    `<p>${esc(key)} · ${esc(l.funil)}</p><div class="note ${l.review ? "orange" : "violet"}">${status(l)}<p>${esc(l.reason)}</p></div>
+    `<p>${esc(key)} · ${esc(l.funil)}</p><div class="note ${l.review ? "orange" : "violet"}">${status(l)}${l.review_reasons?.includes(l.reason) ? "" : `<p>${esc(l.reason)}</p>`}</div>
  ${line("Etapa do CRM", l.stage)}${line("Resposta simulada", sla(l))}${l.body ? `<p>${esc(l.body)}</p>` : ""}
  ${line("Porte", l.porte)}${line("Segmento", l.segmento)}${line("Fonte de enriquecimento", l.provider)}${line("Tentativas", l.attempts)}${line("Agente", l.agent)}${l.verdict ? line("Recomendação", l.verdict.action) : ""}
- ${l.review ? `<h3>Revisão humana</h3><p>${esc(l.review)}</p>${run === "webhook" && openReview(l) ? line("Revisar até", clock(l.due_at)) : ""}${l.note ? line("Conclusão", l.note) : pending(l) ? "<p>Aguardando triagem.</p>" : reviewForm}` : ""}
- <h3>Histórico de atribuição</h3>${ev.map((e, i) => trail(timeOf(e) + " · " + e.id_evento + (i === 0 ? " · Primeiro toque" : i === ev.length - 1 ? " · Último toque" : ""), touch(e))).join("")}
+ ${l.review ? `<h3>Motivos da revisão</h3><div>${reviewReasons(l)}</div>${run === "webhook" && openReview(l) ? line("Revisar até", clock(l.due_at)) : ""}${l.note ? line("Conclusão", l.note) : pending(l) ? "<p>Aguardando triagem.</p>" : reviewForm}` : ""}
+ <h3>Histórico de atribuição</h3>
+ ${ev.length > 1 ? `<p class="touch-info">Entrada inicial · ${esc(l.first_event)}. Novos toques preservam suas UTMs sem disparar outra resposta ou triagem.</p>` : ""}${ev.map((e, i) => trail(timeOf(e) + " · " + e.id_evento + (i === 0 ? " · Primeiro toque" : i === ev.length - 1 ? " · Último toque" : ""), touch(e))).join("")}
  <h3>Trilha da execução</h3>${data.trace
    .filter((t) => t.contact === key)
    .reverse()

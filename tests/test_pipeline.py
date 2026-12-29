@@ -14,8 +14,8 @@ from psycopg import sql
 from pydantic import ValidationError
 
 from app import worker
-from app.api import Alerts, Resolution, health, resolve, snapshot, webhook
-from app.core import Collision, Event, db, ingest, init, quarantine, rows, seed
+from app.api import SQL, Alerts, Resolution, health, resolve, snapshot, webhook
+from app.core import Collision, Event, db, ingest, init, quarantine, review, rows, seed
 from app.monitor import dispatch, sweep
 from app.worker import claim, process, step
 
@@ -72,7 +72,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(sum(a["sheet"] for a in s["accounts"]), 13)
         self.assertEqual(sum(a["partial_utm"] for a in s["accounts"]), 11)
         self.assertEqual(
-            {a["domain"] for a in s["accounts"] if a["status"] == "Fora do CRM"},
+            {a["domain"] for a in s["accounts"] if a["coverage"] == "Fora do CRM"},
             {x + "exemplo.com.br" for x in ("gama", "theta", "lambda")},
         )
 
@@ -395,10 +395,89 @@ class Pipeline(unittest.TestCase):
         self.assertEqual((lead["state"], lead["eligible"]), ("review", False))
         self.assertIn("dois funis", lead["review"])
         self.assertIsNone(lead["sent_at"])
-        status = {a["domain"]: a["status"] for a in s["accounts"]}
-        self.assertEqual(status["doisfunis.example"], "Pessoa nos dois funis")
-        self.assertEqual(status["colegas.example"], "Fora da planilha")
-        self.assertEqual(status["repetida.example"], "Revisar duplicidade")
+        accounts = {a["domain"]: a for a in s["accounts"]}
+        self.assertIn("Pessoa nos dois funis", accounts["doisfunis.example"]["quality_flags"])
+        self.assertNotIn("Pessoa nos dois funis", accounts["colegas.example"]["quality_flags"])
+        self.assertEqual(accounts["colegas.example"]["coverage"], "Fora da planilha")
+        self.assertIn("Revisar duplicidade", accounts["repetida.example"]["quality_flags"])
+
+    def test_coverage_and_quality_are_independent(self):
+        accounts = {a["domain"]: a for a in snapshot("demo")["accounts"]}
+        self.assertEqual(sum(a["coverage"] == "Nas três bases" for a in accounts.values()), 9)
+        for prefix, flag in (
+            ("delta", "CRM sem origem"),
+            ("eta", "CRM sem origem"),
+            ("alfa", "Evento sem e-mail"),
+            ("zeta", "Evento sem e-mail"),
+        ):
+            account = accounts[prefix + "exemplo.com.br"]
+            self.assertEqual(account["coverage"], "Nas três bases")
+            self.assertIn(flag, account["quality_flags"])
+        self.assertIn("UTM incompleta", accounts["zetaexemplo.com.br"]["quality_flags"])
+        self.assertIn("Revisar duplicidade", accounts["exemploimob.com.br"]["quality_flags"])
+        self.assertEqual(accounts["kappaexemplo.com.br"]["quality_flags"], [])
+
+    def test_sheet_distinguishes_colleagues(self):
+        with db() as c:
+
+            def flags():
+                return next(
+                    a["quality_flags"]
+                    for a in c.execute(SQL).fetchall()
+                    if a["domain"] == "equipe.example"
+                )
+
+            c.execute("""INSERT INTO sheet VALUES
+                      (101,'a@equipe.example','Key Accounts','Novo'),
+                      (102,'b@equipe.example','Key Accounts','Novo')""")
+            self.assertNotIn("Revisar duplicidade", flags())
+            c.execute("INSERT INTO sheet VALUES (103,' A@equipe.example ','Key Accounts','Novo')")
+            self.assertIn("Revisar duplicidade", flags())
+            c.rollback()
+
+    def test_review_reasons_and_legacy_history(self):
+        run = self.batch("sla")
+        s = self.finish(run)
+        multi = {l["first_event"]: l for l in s["leads"] if len(l["review_reasons"] or []) > 1}
+        self.assertEqual(set(multi), {"E04", "E11", "E16", "E18", "E20"})
+        for lead in multi.values():
+            self.assertEqual(
+                lead["review_reasons"], ["Conferir atendimento em risco de atraso.", lead["reason"]]
+            )
+        carla = multi["E04"]
+        key = (run, carla["contact"])
+        with db() as c:
+            review(c, key, carla["reason"])
+        history = [
+            t for t in snapshot(run)["trace"] if t["kind"] == "Revisão" and t["contact"] == key[1]
+        ]
+        self.assertEqual(len(history), 2)
+        resolve(run, Resolution(contact=key[1], note="Conferido manualmente"))
+        with db() as c:
+            c.execute("UPDATE reviews SET reasons=NULL WHERE run_id=%s AND contact=%s", key)
+        init()
+        restored = next(l for l in snapshot(run)["leads"] if l["contact"] == key[1])
+        self.assertEqual(restored["review_reasons"], carla["review_reasons"])
+        self.assertIsNotNone(restored["resolved_at"])
+        self.assertEqual(restored["note"], "Conferido manualmente")
+
+    def test_second_touch_preserves_initial_signals(self):
+        run = uuid4().hex
+        with db() as c:
+            c.execute("INSERT INTO runs(id,scenario) VALUES (%s,'normal')", (run,))
+            for i in (1, 4):
+                ingest(c, run, Event(**rows("events")[i]))
+        with patch.object(worker, "triage", wraps=worker.triage) as agent:
+            s = self.finish(run)
+        agent.assert_called_once()
+        signals = agent.call_args.args[0]
+        self.assertEqual((signals["canal"], signals["utm_completa"]), ("Meta", False))
+        self.assertEqual(
+            [(e["id_evento"], e["utm_campaign"]) for e in s["events"]],
+            [("E02", ""), ("E05", "meta_b2b")],
+        )
+        self.assertEqual([l["first_event"] for l in s["leads"]], ["E02"])
+        self.assertEqual(sum(t["kind"] == "Resposta" for t in s["trace"]), 1)
 
     def test_replay_ignores_email_case(self):
         run = self.batch("normal")

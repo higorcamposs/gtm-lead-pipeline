@@ -148,7 +148,7 @@ def snapshot(run: str):
             "leads": c.execute(
                 """SELECT l.*,r.body,r.sent_at,r.sent_at<=l.due_at AS on_time,
                 extract(epoch FROM (r.sent_at-l.received_at)) AS delay,
-                v.reason AS review,v.resolved_at,v.note
+                v.reason AS review,v.reasons AS review_reasons,v.resolved_at,v.note
                 FROM leads l LEFT JOIN receipts r USING(run_id,contact)
                 LEFT JOIN reviews v USING(run_id,contact)
                 WHERE l.run_id=%s ORDER BY l.first_event""",

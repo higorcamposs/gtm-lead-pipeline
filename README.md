@@ -32,6 +32,7 @@ Abra [o painel](http://127.0.0.1:8077) ou [a documentação da API](http://127.0
 2. Filtre por E17. O descarte no CRM bloqueia uma nova cadência. Em **Reconciliação**, compare C04 e C05 com as linhas 5 e 6 da planilha.
 3. Em **Laboratório**, execute o erro 429 persistente. Acompanhe em **Observabilidade** o retorno à fila e o uso da segunda fonte. Ela só cobre três dos seis contatos que se qualificam no cenário original. Os outros três vão para revisão por falta de porte ou segmento. Cada cenário usa um lote próprio.
 4. Simule uma resposta inválida do agente. Confira em **Revisão humana** o motivo, o recibo anterior à triagem e a opção de registrar uma decisão sem enviar mensagens.
+5. Execute **SLA em risco** e abra Carla (E04) em **Revisão humana**. A mesma tarefa mostra o risco de atraso e a ausência de cadastro no CRM. Em Bruno (E02 e E05), confira como o [segundo toque](docs/arquitetura.md#o-que-muda-no-segundo-toque) preserva a campanha sem repetir a triagem.
 
 ### Enviar um evento
 
@@ -100,6 +101,10 @@ Os testes usam um schema temporário. O SQL opera sobre o lote original por padr
 | Cobertura | 12 domínios na planilha e nove no CRM. Faltam Gama, Theta e Lambda |
 | Fora das duas bases | Nu e Omi |
 | Conflito | Elisa, com dois registros em cada base |
+
+Na consulta e no painel, **cobertura** (`coverage`) indica em quais bases o domínio aparece. **Qualidade** (`quality_flags`) reúne alertas independentes. Delta aparece nas três bases e tem origem ausente no CRM. Alfa e Zeta têm eventos sem e-mail. Os estágios aparecem lado a lado até que a operação defina como comparar termos como “Novo” e “Em contato”.
+
+A verificação de duplicidade na planilha usa e-mail ou domínio normalizado junto ao funil. Dois e-mails distintos da mesma empresa são chaves distintas. Se só houver domínio, a repetição no mesmo funil pede conferência humana e não autoriza a fusão de pessoas.
 
 ## Agente opcional
 
