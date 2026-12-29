@@ -1,6 +1,8 @@
 """Registro transacional, identidade global e política de contato."""
 
 import csv
+import hashlib
+import json
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -14,10 +16,15 @@ DATA = Path(__file__).resolve().parents[1] / "data"
 MODE = os.getenv("AGENT_MODE", "mock")
 if MODE not in ("mock", "glm"):
     raise ValueError("AGENT_MODE deve ser mock ou glm")
+SLA = timedelta(minutes=15)
+RISK = timedelta(minutes=3)
+PAYLOAD_LIMIT = 8_000
+QUEUED = ["pending", "working", "retry"]
 
 
 class Event(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, str_max_length=256)
+    # Provedores acrescentam campos sem aviso. Um campo a mais não pode custar um lead.
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True, str_max_length=256)
     id_evento: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     canal: Literal["LP", "Meta", "WhatsApp", "App"]
     email: str = Field(default="", pattern=r"^$|^[^\s@]+@[^\s@]+\.[^\s@]+$")
@@ -77,6 +84,13 @@ def policy(c, event):
             "blocked",
             "CRM descartado. Exige requalificação antes de reabrir.",
         )
+    if len({r["funil"] for r in crm}) > 1:
+        return (
+            "A revisar",
+            "Conflito",
+            "review",
+            "Mesma pessoa nos dois funis. Confirmar proprietário, intenção e negócio ativo.",
+        )
     if len(crm) > 1 or len(sheet) > 1:
         return (
             "A revisar",
@@ -93,6 +107,56 @@ def policy(c, event):
     ):
         return funnel, stage, "review", "Conferir situação ou funil com a operação."
     return funnel, stage, "pending", "Recebimento confirmado. Triagem pendente."
+
+
+def stalled(c):
+    """Filas vencidas há mais de um minuto sem nenhuma reserva ativa."""
+    return c.execute(
+        """SELECT l.run_id, count(*) AS total FROM leads l
+           WHERE l.state=ANY(%s) AND l.next_try<now()-interval '1 minute'
+           AND NOT EXISTS (
+               SELECT 1 FROM leads active WHERE active.run_id=l.run_id
+               AND active.state='working' AND active.next_try>now()
+           )
+           GROUP BY l.run_id""",
+        (QUEUED,),
+    ).fetchall()
+
+
+def quarantine(c, body, errors, received=None):
+    """Guarda a entrada recusada pelo contrato. Repetições somam entregas, sem novo alerta."""
+    received = received or datetime.now(UTC)
+    if isinstance(body, bytes):
+        body = body.decode("utf-8", "replace")
+    text = json.dumps(body, ensure_ascii=False, sort_keys=True, default=str)
+    raw = text.encode("utf-8", "replace")
+    text = raw.decode()
+    fields = {
+        ".".join(x for x in e["loc"] if isinstance(x, str) and x != "body") or "corpo": "ausente"
+        if e["type"] == "missing"
+        else "inválido"
+        for e in errors
+    }
+    reason = "Entrada fora do contrato. " + ", ".join(f"{k}: {v}" for k, v in fields.items())
+    if len(text) > PAYLOAD_LIMIT:
+        reason = "Conteúdo truncado em 8.000 caracteres. " + reason
+    item = c.execute(
+        """INSERT INTO quarantine(digest,payload,reason,received_at,due_at)
+           VALUES (%s,%s,%s,%s,%s)
+           ON CONFLICT(digest) DO UPDATE SET deliveries=quarantine.deliveries+1
+           RETURNING id,deliveries,reason""",
+        (
+            hashlib.sha256(raw).hexdigest(),
+            text[:PAYLOAD_LIMIT],
+            reason[:500],
+            received,
+            received + SLA,
+        ),
+    ).fetchone()
+    contact = f"#{item['id']}"
+    if item["deliveries"] == 1:
+        log(c, ("webhook", contact), "Quarentena", item["reason"], True)
+    return contact, item["reason"]
 
 
 class Collision(Exception):
@@ -125,12 +189,15 @@ def ingest(c, run, e, scenario="normal", received=None):
             "SELECT * FROM events WHERE run_id=%s AND id_evento=%s", (run, e.id_evento)
         ).fetchone()
         old["horario"] = old["horario"].strftime("%H:%M")
-        if any(old[k] != v for k, v in e.model_dump().items()):
+        # A identidade ignora caixa no e-mail. A comparação do replay segue a mesma regra.
+        old["email"] = old["email"].lower()
+        sent_again = e.model_dump() | {"email": e.email.lower()}
+        if any(old[k] != v for k, v in sent_again.items()):
             raise Collision(e.id_evento)
         return "replay"
     funnel, stage, state, why = policy(c, e)
     eligible = state == "pending"
-    due = received + timedelta(minutes=15)
+    due = received + SLA
     lead = c.execute(
         """INSERT INTO leads
         (run_id,contact,first_event,funil,stage,state,reason,eligible,received_at,due_at)
@@ -157,12 +224,14 @@ def ingest(c, run, e, scenario="normal", received=None):
             sent = c.execute("SELECT clock_timestamp() AS ts").fetchone()["ts"]
         else:
             sent = received + timedelta(seconds=720 if scenario == "sla" else 2)
-        if sent >= due - timedelta(minutes=3):
+        if sent >= due - RISK:
             log(
                 c,
                 key,
-                "Alerta SLA",
-                "12 minutos ou mais sem resposta. Acionada confirmação de contingência.",
+                "SLA vencido" if sent > due else "Alerta SLA",
+                "Confirmação registrada após 15 minutos."
+                if sent > due
+                else "Confirmação de contingência registrada dentro do prazo.",
                 True,
             )
             review(c, key, "Conferir atendimento em risco de atraso.")

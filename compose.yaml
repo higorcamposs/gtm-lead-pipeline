@@ -42,5 +42,15 @@ services:
       DATABASE_URL: postgresql://demo:demo@db/gtm
       AGENT_MODE: mock
     command: python -m app.worker
+  monitor:
+    <<: *service
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://demo:demo@db/gtm
+      AGENT_MODE: mock
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-http://api:8000/simulador/alertas}
+    command: python -m app.monitor
 volumes:
   pgdata:

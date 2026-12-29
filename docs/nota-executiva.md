@@ -1,19 +1,25 @@
-# Converter mais contas em reuniões qualificadas
+# Como recuperar oportunidades e medir reuniões qualificadas
 
-**Decisão proposta** — testar por 60 dias a recuperação de contas que chegam pelos canais digitais e ficam sem responsável comercial no CRM. Manter a verba de aquisição constante durante o teste.
+**Proposta para 60 dias.** Testar se atribuir um responsável e registrar o próximo passo em até um dia útil aumenta a conversão em reuniões qualificadas. Manter a verba de aquisição estável durante o teste.
 
-## Onde a operação perde visibilidade
+## Onde investigar primeiro
 
-Dos 14 domínios de entrada, nove aparecem no CRM. Gama, Theta e Lambda constam na planilha como “Sem retorno” e estão ausentes no CRM. Nu e Omi aparecem apenas nos eventos. Essas cinco contas merecem investigação. Os registros disponíveis não comprovam cinco vendas perdidas.
+Dos 14 domínios captados, nove aparecem no CRM. Gama, Theta e Lambda estão na planilha como “Sem retorno”, mas faltam no CRM. Nu e Omi só aparecem nos eventos. A equipe deve confirmar se houve atendimento nessas cinco contas antes de iniciar novas abordagens.
 
-A diferença bruta de 30% compara 13 linhas da planilha com 10 registros no CRM. Por domínio, três das 12 contas da planilha estão fora do CRM (25%). Em Elisa, há duas situações em cada base. Contá-la duas vezes ou escolher a etapa mais avançada inflaria os resultados.
+A planilha tem 13 linhas e o CRM tem 10 registros, diferença de 30% sobre o CRM. Por domínio, três das 12 contas da planilha estão ausentes no CRM (25%). Elisa aparece duas vezes em cada fonte, com situações diferentes. Precisamos identificar o negócio ativo antes de contar uma reunião.
 
-## Hipótese e métrica
+## Até o dia 30 · Corrigir e medir
 
-Atribuir um responsável e um próximo passo a cada conta elegível no mesmo dia, com confirmação inicial em até 15 minutos, pode aumentar em **15% relativos** a conversão em reuniões qualificadas. É uma meta de teste. A amostra contém uma reunião agendada no CRM, sem evidência de realização ou qualificação.
+Reconciliar as cinco contas, resolver o conflito de Elisa e registrar responsável, próximo passo, presença e qualificação por reunião. Medir a conversão atual nas contas que já completaram 14 dias. A única reunião agendada no CRM ainda não tem presença confirmada.
 
-Medir por coorte semanal a fração de contas novas elegíveis que realizam, em até 14 dias, uma reunião com perfil de cliente ideal confirmado, necessidade registrada e próximo passo acordado. Contar cada conta uma vez. Fixar critérios de inclusão antes de distribuir as contas. Manter descartes posteriores no denominador.
+**Métrica principal.** Entre as contas novas elegíveis, medir a porcentagem que realizou uma reunião em até 14 dias, com perfil de cliente confirmado, necessidade registrada e próximo passo acordado. Fixar a elegibilidade na entrada e contar cada conta uma vez.
 
-**Até o dia 30** — validar as cinco contas com os responsáveis, resolver a duplicidade de Elisa e registrar data, presença e qualificação das reuniões. Medir a linha de base nas coortes maduras. Acompanhar diariamente a fila sem responsável, confirmações no prazo e abordagens repetidas. Meta operacional de pelo menos 95% das contas elegíveis com responsável em um dia útil.
+## Dias 31 a 60 · Testar e decidir
 
-**Até o dia 60** — sortear as contas por domínio, dentro de cada funil e canal, entre atendimento habitual e atendimento com alerta de pendência e responsável definido. Ambos mantêm as mesmas regras de proteção e confirmação. Comparar apenas coortes com 14 dias completos. Reportar contagens, conversão, diferença em pontos percentuais e incerteza. Expandir se o ganho for consistente, sem aumento de contatos indevidos. Com baixo volume, prolongar a coleta. Se o controle tiver conversão zero, usar diferença absoluta.
+Sortear as contas por domínio dentro de cada funil entre atendimento habitual e atendimento com alerta de pendência e responsável definido. Manter a confirmação inicial nos dois grupos. No dia 60, comparar contas com 14 dias completos.
+
+- **Resultado esperado** — aumentar a conversão em 15% relativos ao grupo habitual.
+- **Execução** — atingir 95% de contas com responsável e próximo passo no prazo no grupo com alerta.
+- **Proteção** — acompanhar contatos indevidos ou repetidos por conta e interromper a expansão se a taxa aumentar.
+
+Apresentar quantidades e taxas por grupo. Se o volume for baixo ou o grupo habitual não tiver reuniões, relatar a diferença em pontos percentuais e ampliar a coleta antes de concluir que houve ganho.

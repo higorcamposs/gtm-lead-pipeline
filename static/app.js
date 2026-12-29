@@ -33,7 +33,7 @@ const cases = {
   ],
   429: [
     "HTTP 429 persistente",
-    "A fonte primária falha três vezes. O processo recorre à planilha da operação.",
+    "A fonte primária falha três vezes. O processo recorre à segunda fonte e envia para revisão quem ficar sem perfil.",
   ],
   down: [
     "Agente indisponível",
@@ -78,6 +78,11 @@ const option = (id, label, current) =>
   `<option value="${esc(id)}" ${current === id ? "selected" : ""}>${esc(label)}</option>`;
 const pending = (l) => ["pending", "working", "retry"].includes(l.state);
 const openReview = (l) => l.review && !l.resolved_at;
+const deliveryCount = (d) => d.quarantine.reduce((n, q) => n + q.deliveries, 0);
+const sentCount = (d) => d.trace.filter((t) => t.delivered_at).length;
+const openCount = () =>
+  data.leads.filter(openReview).length + data.quarantine.filter((q) => !q.resolved_at).length;
+const reviewForm = `<form id="resolve"><input required minlength="3" maxlength="300" placeholder="Justificativa da revisão" aria-label="Justificativa"><button class="primary">Concluir sem enviar mensagem</button></form>`;
 const pageName = () => (Object.hasOwn(pages, location.hash.slice(1)) ? location.hash.slice(1) : "home");
 let run = new URLSearchParams(location.search).get("run") || "demo",
   data,
@@ -100,7 +105,7 @@ const jump = (pg, label) =>
   `<button class="link" data-page="${pg}">${esc(label)} ${icon("arrow", 15)}</button>`;
 const sla = (l) =>
   !l.eligible
-    ? "Fora do SLA"
+    ? "Não elegível"
     : l.sent_at
       ? l.delay >= 60
         ? Math.floor(l.delay / 60) + " min"
@@ -187,16 +192,19 @@ function home() {
   const { events, leads } = data,
     eligible = leads.filter((l) => l.eligible),
     answered = eligible.filter((l) => l.on_time).length;
-  const scheduled = leads.filter((l) => l.stage === "Reunião agendada").length;
+  const reviewInfo =
+    run === "webhook"
+      ? data.quarantine.filter((q) => !q.resolved_at).length + " em quarentena"
+      : events.filter((e) => !e.email).length + " eventos sem e-mail";
   const recent = [...leads].sort(
     (a, b) => data.events.indexOf(eventsFor(b).at(-1)) - data.events.indexOf(eventsFor(a).at(-1)),
   );
   return `<div class="grid">
  ${metric("Eventos recebidos", events.length, channels.filter((x) => events.some((e) => e.canal === x)).length + " canais ativos", "pulse", 0)}
  ${metric("Contatos únicos", leads.filter((l) => !l.contact.startsWith("?")).length, events.length - leads.length + " toques adicionais", "people", 3)}
- ${metric("SLA de 15 min", eligible.length ? Math.round((answered / eligible.length) * 100) + "%" : "—", answered + " de " + eligible.length + " elegíveis no prazo", "clock", 1)}
- ${metric("Revisão humana", leads.filter(openReview).length, events.filter((e) => !e.email).length + " eventos sem e-mail", "inbox", 2)}
- </div><div class="grid charts">${chart()}${donut()}</div><div class="card"><div class="split bar"><h2>Atividade recente</h2>${jump("board", "Ver pipeline")}</div>${leadTable(recent.slice(0, 6))}</div><p>O SLA considera a confirmação simulada de recebimento por contato elegível. Abra um contato para conferir a decisão.</p>`;
+ ${metric("1ª resposta em 15 min", eligible.length ? Math.round((answered / eligible.length) * 100) + "%" : "—", answered + " de " + eligible.length + " elegíveis no prazo", "clock", 1)}
+ ${metric("Revisão humana", openCount(), reviewInfo, "inbox", 2)}
+ </div><div class="grid charts">${chart()}${donut()}</div><div class="card"><div class="split bar"><h2>Atividade recente</h2>${jump("board", "Ver pipeline")}</div>${leadTable(recent.slice(0, 6))}</div><p>O SLA mede a confirmação simulada por contato elegível. A revisão humana tem prazo interno separado.</p>`;
 }
 function board(reviews = false) {
   const list = data.leads.filter(
@@ -224,10 +232,20 @@ function board(reviews = false) {
     .join(
       "",
     )}</select>${reviews ? "" : `<button id="layout">${layout === "Quadro" ? "Ver tabela" : "Ver quadro"}</button>`}</div>`;
+  const held = data.quarantine.filter(
+    (q) =>
+      (!filter || (filter === "open") === !q.resolved_at) &&
+      [q.contact, q.payload, q.reason].join(" ").toLowerCase().includes(search.toLowerCase()),
+  );
+  const heldCard =
+    !pipeline && data.quarantine.length
+      ? `<div class="card held"><div class="bar"><h2>Entradas em quarentena</h2><p>Entradas inválidas. A prévia guarda até 8.000 caracteres por entrada.</p></div>${table(["Entrada", "Motivo", "Recebida", "Situação", ""], held.map((q) => `<tr ${keyed(q)}><td><b>${esc(q.contact)}</b></td><td class="wrap">${esc(q.reason)}</td><td>${clock(q.received_at)}</td><td>${q.resolved_at ? pill("Revisado", "blue") : pill("Quarentena", "orange")}</td><td>${icon("arrow")}</td></tr>`).join(""))}</div>`
+      : "";
   if (reviews)
     return (
       controls +
-      `<div class="card">${table(["Contato", "Motivo", "Situação", ""], list.map((l) => `<tr ${keyed(l)}><td>${person(l)}</td><td class="wrap">${esc(l.review)}</td><td>${status(l)}</td><td>${icon("arrow")}</td></tr>`).join(""))}</div>`
+      `<div class="card">${table(["Contato", "Motivo", "Situação", ""], list.map((l) => `<tr ${keyed(l)}><td>${person(l)}</td><td class="wrap">${esc(l.review)}${run === "webhook" && openReview(l) ? `<small>Revisar até ${clock(l.due_at)}</small>` : ""}</td><td>${status(l)}</td><td>${icon("arrow")}</td></tr>`).join(""))}</div>` +
+      heldCard
     );
   if (layout === "Tabela") return controls + `<div class="card">${leadTable(list)}</div>`;
   return (
@@ -255,9 +273,9 @@ function pulse() {
  ${metric("Execuções do agente", measured.length, data.mode === "mock" ? "Modo simulado" : "GLM configurado", "pulse", 0)}
  ${metric("Latência média", measured.length ? Math.round(measured.reduce((s, l) => s + l.latency_ms, 0) / measured.length) + " ms" : "—", "Somente triagem", "clock", 3)}
  ${metric("Tokens reportados", usage.length ? usage.reduce((s, l) => s + l.tokens, 0).toLocaleString("pt-BR") : "—", "Uso informado pelo modelo", "board", 1)}
- ${metric("Novas tentativas", trace.filter((t) => t.kind === "Retry").length, trace.filter((t) => t.alert).length + " alertas registrados", "alert", 2)}
+ ${metric("Novas tentativas", trace.filter((t) => t.kind === "Retry").length, trace.filter((t) => t.alert).length + " alertas, " + sentCount(data) + " enviados", "alert", 2)}
  </div><div class="card"><div class="split bar"><h2>Registro de execução</h2><button id="alerts">${alerts ? "Ver todos" : "Só alertas"}</button></div>
- ${table(["Execução local", "Contato", "Etapa", "Detalhe"], items.map((t) => `<tr ${t.contact ? `data-key="${esc(t.contact)}" tabindex="0"` : ""}><td>${clock(t.created_at)}</td><td>${esc(t.contact || "Lote")}</td><td>${pill(t.kind, t.alert ? "orange" : "blue")}</td><td class="wrap">${esc(t.detail)}</td></tr>`).join(""))}</div>`;
+ ${table(["Execução local", "Contato", "Etapa", "Detalhe", "Canal de alerta"], items.map((t) => `<tr ${t.contact ? `data-key="${esc(t.contact)}" tabindex="0"` : ""}><td>${clock(t.created_at)}</td><td>${esc(t.contact || "Lote")}</td><td>${pill(t.kind, t.alert ? "orange" : "blue")}</td><td class="wrap">${esc(t.detail)}</td><td>${t.delivered_at ? pill("Enviado", "green") : "—"}</td></tr>`).join(""))}</div>`;
 }
 
 function match() {
@@ -299,7 +317,16 @@ function domain(i) {
     `<div class="note violet">${esc(r.status)}</div>${line("CRM", r.stages)}${line("Operação", r.statuses)}${line("Eventos", r.ids)}${line("UTM incompleta", r.partial_utm)}${line("Sem origem no CRM", r.no_source)}<h3>Contatos e identidades pendentes</h3>${leads.map((l) => `<button class="deal" ${keyed(l)}>${person(l)}</button>`).join("") || "<p>Sem vínculo de evento neste lote.</p>"}`,
   );
 }
+function heldDetail(q) {
+  selected = q.contact;
+  drawer(
+    "Entrada " + q.contact,
+    `<div class="note orange">${esc(q.reason)}</div>${line("Recebida", clock(q.received_at))}${line("Revisar até", clock(q.due_at))}${line("Entregas", q.deliveries)}<h3>Prévia do conteúdo</h3><p class="raw">${esc(q.payload)}</p><h3>Revisão humana</h3>${q.note ? line("Conclusão", q.note) : reviewForm}`,
+  );
+}
 function detail(key) {
+  const held = data.quarantine.find((q) => q.contact === key);
+  if (held) return heldDetail(held);
   const l = data.leads.find((x) => x.contact === key);
   if (!l) return;
   selected = key;
@@ -311,8 +338,8 @@ function detail(key) {
     pretty(l),
     `<p>${esc(key)} · ${esc(l.funil)}</p><div class="note ${l.review ? "orange" : "violet"}">${status(l)}<p>${esc(l.reason)}</p></div>
  ${line("Etapa do CRM", l.stage)}${line("Resposta simulada", sla(l))}${l.body ? `<p>${esc(l.body)}</p>` : ""}
- ${line("Fonte de enriquecimento", l.provider)}${line("Tentativas", l.attempts)}${line("Agente", l.agent)}${l.verdict ? line("Recomendação", l.verdict.action) : ""}
- ${l.review ? `<h3>Revisão humana</h3><p>${esc(l.review)}</p>${l.note ? line("Conclusão", l.note) : pending(l) ? "<p>Aguardando triagem.</p>" : `<form id="resolve"><input required minlength="3" maxlength="300" placeholder="Justificativa da revisão" aria-label="Justificativa"><button class="primary">Concluir sem enviar mensagem</button></form>`}` : ""}
+ ${line("Porte", l.porte)}${line("Segmento", l.segmento)}${line("Fonte de enriquecimento", l.provider)}${line("Tentativas", l.attempts)}${line("Agente", l.agent)}${l.verdict ? line("Recomendação", l.verdict.action) : ""}
+ ${l.review ? `<h3>Revisão humana</h3><p>${esc(l.review)}</p>${run === "webhook" && openReview(l) ? line("Revisar até", clock(l.due_at)) : ""}${l.note ? line("Conclusão", l.note) : pending(l) ? "<p>Aguardando triagem.</p>" : reviewForm}` : ""}
  <h3>Histórico de atribuição</h3>${ev.map((e, i) => trail(timeOf(e) + " · " + e.id_evento + (i === 0 ? " · Primeiro toque" : i === ev.length - 1 ? " · Último toque" : ""), touch(e))).join("")}
  <h3>Trilha da execução</h3>${data.trace
    .filter((t) => t.contact === key)
@@ -325,7 +352,7 @@ const renderers = { home, board, inbox: () => board(true), pulse, match, lab };
 function render() {
   const page = pageName(),
     [title, sub] = pages[page];
-  const n = data.leads.filter(openReview).length;
+  const n = openCount();
   $("nav").innerHTML = Object.keys(pages)
     .map(
       (k, i) =>
@@ -364,7 +391,13 @@ async function load(force = false) {
   try {
     const next = await api("/api/runs/" + encodeURIComponent(id));
     if (run !== id) return;
-    const changed = force || !data || data.trace[0]?.id !== next.trace[0]?.id || data.batch.id !== id;
+    const changed =
+      force ||
+      !data ||
+      data.trace[0]?.id !== next.trace[0]?.id ||
+      sentCount(data) !== sentCount(next) ||
+      deliveryCount(data) !== deliveryCount(next) ||
+      data.batch.id !== id;
     data = next;
     const count = data.leads.filter(pending).length;
     $("live").className = "";

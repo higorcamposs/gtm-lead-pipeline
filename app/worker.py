@@ -1,20 +1,28 @@
 """Trabalhador com reserva temporária. Nenhuma transação fica aberta durante a IA."""
 
 import json
+import logging
 import os
 import random
 import time
+import traceback
 import urllib.request
+from pathlib import Path
 from typing import Literal
 from urllib.error import HTTPError
 
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
-from .core import MODE, db, log, review
+from .core import MODE, db, log, review, rows
+
+logger = logging.getLogger(__name__)
 
 MODEL = "zai-org/GLM-5.3-Flash"
 URL = "https://inference.hetzner.com/v1/chat/completions"
+PRIMARY, SECONDARY = "Cadastro A", "Cadastro B"
+FIELDS = ("porte", "segmento")
+PROFILES = {(r["fonte"], r["dominio"]): r for r in rows("enriquecimento")}
 
 
 class Decision(BaseModel):
@@ -35,7 +43,8 @@ def triage(signals, scenario):
             ), None
         return Decision(
             action="qualificar",
-            reason="Cadastro localizado. Confirmar necessidade e perfil com o SDR.",
+            reason=f"Porte {signals['porte'].lower()}, {signals['segmento'].lower()}. "
+            "Confirmar necessidade com o SDR.",
         ), None
     if not os.getenv("HETZNER_INFERENCE_TOKEN"):
         raise ValueError("Credencial ausente")
@@ -57,7 +66,7 @@ def triage(signals, scenario):
                         "role": "system",
                         "content": (
                             "Triagem B2B. Responda só JSON sem markdown, com action igual a qualificar ou revisar "
-                            "e reason em português com 5 a 260 caracteres. Sem cadastro ou evidência, revisar. "
+                            "e reason em português com 5 a 260 caracteres. Sem cadastro, porte ou segmento, revisar. "
                             "Qualificar sugere análise por SDR. Nunca invente porte, intenção ou conversão."
                         ),
                     },
@@ -99,19 +108,20 @@ def claim(run=None):
 
 
 def enrich(job):
-    # Respostas HTTP sintéticas. Retry-After em segundos.
+    """Fonte primária sintética. Retry-After em segundos."""
     if job["scenario"] == "429" or (job["first_event"] in ("E06", "E11") and job["attempts"] == 1):
-        return 429, 2, None
-    if job["stage"] == "Sem CRM":
-        return 404, 0, None
-    return 200, 0, {"cadastro": job["stage"], "funil": job["funil"]}
+        return 429, 2, {}
+    found = PROFILES.get((PRIMARY, job["empresa_dominio"]))
+    return (200, 0, found) if found else (404, 0, {})
 
 
 def process(job):
-    status, wait, info = enrich(job)
     attempt = job["attempts"]
+    # Reservas esgotadas não voltam à etapa que pode estar derrubando o worker.
+    status, wait, info = enrich(job) if attempt <= 3 else (None, 0, {})
     entries = []
     provider, agent, latency, decision, tokens = None, None, None, None, None
+    profile, missing = {}, []
     delay = 0
     if attempt > 3:
         state, why = "review", "Reservas esgotadas. Verificar a execução interrompida."
@@ -120,31 +130,32 @@ def process(job):
         state, why = "retry", f"HTTP 429 · tentativa {attempt} · nova tentativa em {delay:.1f}s"
         entries.append(("Retry", why, True))
     else:
-        provider = "Base CRM" if info else "Planilha da operação"
-        entries.append(
-            ("Enriquecimento", f"Fonte primária HTTP {status} · tentativa {attempt}", status == 429)
-        )
-        if not info:
-            # A segunda consulta fornece sinal de cobertura, nunca identidade.
-            with db() as c:
-                record = c.execute(
-                    "SELECT funil FROM sheet WHERE email_ou_dominio=%s ORDER BY linha LIMIT 1",
-                    (job["empresa_dominio"],),
-                ).fetchone()
-            info = {
-                "cadastro": job["stage"],
-                "funil": job["funil"],
-                "presente_na_planilha": bool(record),
-            }
-            label = (
-                "Conta na planilha · " + record["funil"]
-                if record
-                else "Domínio ausente na planilha"
-            )
-            entries.append(("Cascata", label, False))
-        info.update(
-            canal=job["canal"], utm_completa=bool(job["utm_source"] and job["utm_campaign"])
-        )
+        profile = {f: info[f] for f in FIELDS if info.get(f)}
+        used = [PRIMARY] if profile else []
+        detail = f"{PRIMARY} · HTTP {status} · tentativa {attempt}"
+        entries.append(("Enriquecimento", detail, status == 429))
+        if len(profile) < len(FIELDS):
+            # A segunda fonte só completa o que falta, sem sobrescrever a primeira.
+            backup = PROFILES.get((SECONDARY, job["empresa_dominio"]), {})
+            found = {f: backup[f] for f in FIELDS if f not in profile and backup.get(f)}
+            profile |= found
+            used += [SECONDARY] if found else []
+            entries.append(("Cascata", f"{SECONDARY} · {', '.join(found) or 'sem dados'}", False))
+        provider = " + ".join(used) or "Nenhuma fonte"
+        missing = [f for f in FIELDS if f not in profile]
+    if missing:
+        # Sem perfil não há o que qualificar. O agente nem é chamado.
+        gap = "sem " + " e ".join(missing) + " nas fontes consultadas"
+        start = "Sem cadastro no CRM e " + gap if job["stage"] == "Sem CRM" else gap.capitalize()
+        state, why = "review", start + ". Validar o perfil antes de qualificar."
+    elif provider:
+        info = {
+            "cadastro": job["stage"],
+            "funil": job["funil"],
+            **profile,
+            "canal": job["canal"],
+            "utm_completa": bool(job["utm_source"] and job["utm_campaign"]),
+        }
         agent = MODEL if MODE == "glm" else "Simulado"
         if job["scenario"] in ("down", "invalid"):
             agent = "Falha simulada"
@@ -170,7 +181,7 @@ def process(job):
     with db() as c:
         saved = c.execute(
             """UPDATE leads SET state=%s,reason=%s,provider=%s,agent=%s,latency_ms=%s,
-                     verdict=%s,tokens=%s,next_try=now()+%s*interval '1 second'
+                     verdict=%s,tokens=%s,porte=%s,segmento=%s,next_try=now()+%s*interval '1 second'
                      WHERE run_id=%s AND contact=%s AND lease=%s AND state='working'""",
             (
                 state,
@@ -180,6 +191,8 @@ def process(job):
                 latency,
                 Jsonb(decision),
                 tokens,
+                profile.get("porte"),
+                profile.get("segmento"),
                 delay,
                 *key,
                 job["lease"],
@@ -193,14 +206,51 @@ def process(job):
             review(c, key, why)
 
 
+def fail(job, err):
+    """Erro inesperado: traceback no log, local no painel e revisão após três tentativas."""
+    logger.exception(
+        "Falha no lote %s, evento %s, tentativa %s",
+        job["run_id"],
+        job["first_event"],
+        job["attempts"],
+    )
+    frames = traceback.extract_tb(err.__traceback__)
+    own = [f for f in frames if Path(f.filename).parent == Path(__file__).parent]
+    frame = (own or frames)[-1]
+    where = f"{type(err).__name__} em {Path(frame.filename).name}:{frame.lineno} ({frame.name})"
+    last = job["attempts"] >= 3
+    why = "Erro no processamento. Verificar manualmente." if last else "Erro. Nova tentativa."
+    key = (job["run_id"], job["contact"])
+    with db() as c:
+        saved = c.execute(
+            """UPDATE leads SET state=%s,reason=%s,next_try=now()+%s*interval '1 second'
+               WHERE run_id=%s AND contact=%s AND lease=%s AND state='working'""",
+            ("review" if last else "retry", why, 2 ** job["attempts"], *key, job["lease"]),
+        )
+        if not saved.rowcount:
+            return
+        log(c, key, "Falha no worker", f"{where} · tentativa {job['attempts']}", True)
+        if last:
+            review(c, key, why)
+
+
+def step(run=None):
+    job = claim(run)
+    if not job:
+        return False
+    try:
+        process(job)
+    except Exception as err:  # noqa: BLE001 - um contato com erro não pode parar a fila.
+        fail(job, err)
+    return True
+
+
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     while True:
         try:
-            task = claim()
-            if task:
-                process(task)
-            else:
+            if not step():
                 time.sleep(0.65)
-        except Exception as err:  # noqa: BLE001 - a reserva expira e o trabalho volta para a fila.
-            print("Worker retomará em 2s:", type(err).__name__, flush=True)
+        except Exception:
+            logger.exception("Worker sem acesso à fila. Nova tentativa em 2s.")
             time.sleep(2)

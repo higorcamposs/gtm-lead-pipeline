@@ -35,3 +35,11 @@ CREATE TABLE IF NOT EXISTS reviews (
  resolved_at timestamptz, note text, PRIMARY KEY(run_id,contact),
  FOREIGN KEY(run_id,contact) REFERENCES leads
 );
+CREATE TABLE IF NOT EXISTS quarantine (
+ id bigserial PRIMARY KEY, digest text UNIQUE NOT NULL, payload text NOT NULL, reason text NOT NULL,
+ deliveries int DEFAULT 1, received_at timestamptz NOT NULL, due_at timestamptz NOT NULL,
+ resolved_at timestamptz, note text
+);
+-- Colunas posteriores à primeira versão. Preservam o volume de quem já executou o projeto.
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS porte text, ADD COLUMN IF NOT EXISTS segmento text;
+ALTER TABLE trace ADD COLUMN IF NOT EXISTS delivered_at timestamptz;

@@ -10,6 +10,7 @@ WITH ev AS (
  GROUP BY 1
 ), c AS (
  SELECT split_part(lower(trim(email)),'@',2) AS domain, count(*) AS crm,
+        count(DISTINCT lower(trim(email))) AS contacts,
         count(DISTINCT (lower(trim(email)),funil)) AS opportunities,
         string_agg(lead_id||' · '||estagio, ', ' ORDER BY lead_id) AS stages,
         string_agg(DISTINCT funil, ', ' ORDER BY funil) AS pipelines,
@@ -24,11 +25,13 @@ WITH ev AS (
 SELECT domain, coalesce(events,0) AS events, ids, people, unidentified, partial_utm,
        coalesce(crm,0) AS crm, stages, pipelines, no_source,
        coalesce(sheet,0) AS sheet, statuses, sheet_pipelines,
-       CASE WHEN events IS NULL THEN 'Sem evento'
+       -- Mais pares pessoa e funil do que pessoas: alguém está nos dois funis.
+       CASE WHEN opportunities>contacts THEN 'Pessoa nos dois funis'
+            WHEN events IS NULL THEN 'Sem evento'
             WHEN crm IS NULL AND sheet IS NULL THEN 'Só eventos'
             WHEN crm IS NULL THEN 'Fora do CRM'
-            WHEN sheet IS NULL THEN 'Fora da planilha'
             WHEN crm>opportunities OR sheet>1 THEN 'Revisar duplicidade'
+            WHEN sheet IS NULL THEN 'Fora da planilha'
             WHEN pipelines<>sheet_pipelines THEN 'Funis distintos'
             ELSE 'Nas três bases' END AS status
 FROM ev FULL JOIN c USING(domain) FULL JOIN s USING(domain)

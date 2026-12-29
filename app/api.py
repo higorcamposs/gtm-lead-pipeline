@@ -1,13 +1,31 @@
+import logging
+import re
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
+from fastapi.concurrency import run_in_threadpool
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .core import DATA, MODE, Collision, Event, db, ingest, init, log, seed
+from .core import (
+    DATA,
+    MODE,
+    Collision,
+    Event,
+    db,
+    ingest,
+    init,
+    log,
+    quarantine,
+    seed,
+    stalled,
+)
 
 SQL = (DATA / "reconcile.sql").read_text()
 
@@ -24,8 +42,23 @@ app = FastAPI(title="Fluxo GTM", lifespan=lifespan)
 @app.get("/health")
 def health():
     with db() as c:
-        c.execute("SELECT 1")
-    return {"database": "ok", "mode": MODE}
+        waiting = sum(q["total"] for q in stalled(c))
+    # Segue 200: reiniciar a API não resolve um worker parado.
+    return {"database": "ok", "mode": MODE, "queue": "parada" if waiting else "ok"}
+
+
+@app.exception_handler(RequestValidationError)
+async def refused(request, exc):
+    if request.url.path != "/webhook":
+        return await request_validation_exception_handler(request, exc)
+
+    def store():
+        with db() as c:
+            return quarantine(c, exc.body, exc.errors())
+
+    contact, reason = await run_in_threadpool(store)
+    # 202: a entrada já está gravada. Um 4xx faria o provedor reenviar ou desistir.
+    return JSONResponse({"result": "quarantine", "id": contact, "reason": reason}, 202)
 
 
 @app.post("/webhook")
@@ -47,6 +80,27 @@ def demo(scenario: Literal["normal", "duplicate", "429", "down", "invalid", "sla
     return {"run": run}
 
 
+class Alert(BaseModel):
+    id: int
+    lote: str
+    caso: str | None
+    tipo: str
+    detalhe: str
+
+
+class Alerts(BaseModel):
+    alertas: list[Alert] = Field(min_length=1, max_length=50)
+
+
+@app.post("/simulador/alertas", status_code=204)
+def receive_alerts(body: Alerts):
+    """Destino simulado. Em produção, seria o canal do plantão."""
+    for a in body.alertas:
+        logging.getLogger("uvicorn.error").info(
+            "Alerta %s · %r · %r · %r", a.id, a.tipo, a.caso or a.lote, a.detalhe
+        )
+
+
 class Resolution(BaseModel):
     contact: str = Field(min_length=1, max_length=260)
     note: str = Field(min_length=3, max_length=300)
@@ -58,13 +112,20 @@ def resolve(run: str, resolution: Resolution):
         key = (run, resolution.contact)
         if len(resolution.note.strip()) < 3:
             raise HTTPException(422, "Adicione uma justificativa.")
-        result = c.execute(
-            """UPDATE reviews AS r SET resolved_at=now(),note=%s
-                     FROM leads AS l WHERE l.run_id=r.run_id AND l.contact=r.contact
-                     AND r.run_id=%s AND r.contact=%s AND r.resolved_at IS NULL
-                     AND l.state NOT IN ('pending','working','retry')""",
-            (resolution.note, *key),
-        )
+        if run == "webhook" and re.fullmatch(r"#\d{1,18}", resolution.contact):
+            result = c.execute(
+                """UPDATE quarantine SET resolved_at=now(),note=%s
+                   WHERE id=%s AND resolved_at IS NULL""",
+                (resolution.note, int(resolution.contact[1:])),
+            )
+        else:
+            result = c.execute(
+                """UPDATE reviews AS r SET resolved_at=now(),note=%s
+                         FROM leads AS l WHERE l.run_id=r.run_id AND l.contact=r.contact
+                         AND r.run_id=%s AND r.contact=%s AND r.resolved_at IS NULL
+                         AND l.state NOT IN ('pending','working','retry')""",
+                (resolution.note, *key),
+            )
         if not result.rowcount:
             raise HTTPException(409, "Revisão indisponível ou triagem pendente.")
         log(c, key, "Revisão concluída", resolution.note)
@@ -100,6 +161,11 @@ def snapshot(run: str):
                 "SELECT * FROM trace WHERE run_id=%s ORDER BY id DESC", (run,)
             ).fetchall(),
             "accounts": c.execute(SQL).fetchall(),
+            "quarantine": c.execute(
+                """SELECT '#'||id AS contact,payload,reason,deliveries,received_at,due_at,
+                   resolved_at,note FROM quarantine WHERE %s='webhook' ORDER BY id DESC""",
+                (run,),
+            ).fetchall(),
         }
 
 

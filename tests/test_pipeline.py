@@ -1,17 +1,23 @@
 """Testes no mesmo PostgreSQL, em schema efêmero separado das demonstrações."""
 
+import json
 import os
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
+from urllib.error import HTTPError
 from uuid import uuid4
 
 from psycopg import sql
+from pydantic import ValidationError
 
 from app import worker
-from app.api import snapshot, webhook
-from app.core import Collision, Event, db, ingest, init, rows, seed
-from app.worker import claim, process
+from app.api import Alerts, Resolution, health, resolve, snapshot, webhook
+from app.core import Collision, Event, db, ingest, init, quarantine, rows, seed
+from app.monitor import dispatch, sweep
+from app.worker import claim, process, step
 
 
 class Pipeline(unittest.TestCase):
@@ -85,7 +91,8 @@ class Pipeline(unittest.TestCase):
             results = list(pool.map(lambda _: webhook(e)["result"], range(6)))
         self.assertEqual(results.count("replay"), 5)
         self.assertEqual(results.count("pending"), 1)
-        self.assertEqual(len(snapshot("webhook")["leads"]), 1)
+        leads = [l for l in snapshot("webhook")["leads"] if l["contact"] == e.email]
+        self.assertEqual(len(leads), 1)
 
     def test_fallbacks(self):
         for fault in ("down", "invalid", "429", "sla"):
@@ -97,7 +104,7 @@ class Pipeline(unittest.TestCase):
                     self.assertTrue(l["on_time"])
                     if fault == "429":
                         self.assertEqual(l["attempts"], 3)
-                        self.assertEqual(l["provider"], "Planilha da operação")
+                        self.assertNotIn("Cadastro A", l["provider"])
                     else:
                         self.assertIsNotNone(l["review"])
                     if fault == "sla":
@@ -149,8 +156,6 @@ class Pipeline(unittest.TestCase):
                 self.assertEqual(l["state"], "review")
 
     def test_auth_error_goes_to_review(self):
-        from urllib.error import HTTPError
-
         run = self.batch("normal")
         job = claim(run)
         with patch.object(
@@ -162,3 +167,277 @@ class Pipeline(unittest.TestCase):
         self.assertTrue(case["on_time"])
         self.assertIn("HTTP 401", case["review"])
         self.assertIsNone(case["verdict"])
+
+    def receive(self, i, **changes):
+        base = {"id_evento": i, "email": f"{i.lower()}@betaexemplo.com.br", "canal": "LP"}
+        webhook(Event(**{**rows("events")[1], **base, **changes}))
+        return changes.get("email", base["email"]) or "?" + i
+
+    def age(self, contact, minutes):
+        with db() as c:
+            c.execute(
+                """UPDATE leads SET due_at=now()+interval '15 minutes'-%s*interval '1 minute'
+                   WHERE run_id='webhook' AND contact=%s""",
+                (minutes, contact),
+            )
+
+    def alerts(self, contact):
+        kinds = ("SLA em risco", "SLA vencido", "Revisão em risco", "Revisão vencida")
+        trace = snapshot("webhook")["trace"]
+        return [t["kind"] for t in trace if t["contact"] == contact and t["kind"] in kinds][::-1]
+
+    def test_monitor_escalates_open_review_once(self):
+        contact = self.receive("M1", email="")
+        self.age(contact, 11)
+        sweep()
+        self.assertEqual(self.alerts(contact), [])
+        self.age(contact, 12)
+        sweep()
+        sweep()
+        self.assertEqual(self.alerts(contact), ["Revisão em risco"])
+        self.age(contact, 16)
+        sweep()
+        sweep()
+        self.assertEqual(self.alerts(contact), ["Revisão em risco", "Revisão vencida"])
+
+    def test_monitor_ignores_resolved_review(self):
+        contact = self.receive("M2", email="")
+        resolve("webhook", Resolution(contact=contact, note="Atendido por telefone"))
+        self.age(contact, 60)
+        sweep()
+        self.assertEqual(self.alerts(contact), [])
+
+    def test_monitor_takes_stuck_triage_from_worker(self):
+        contact = self.receive("M3")
+        with db() as c:
+            c.execute(
+                """UPDATE leads SET next_try=now()-interval '1 day'
+                   WHERE run_id='webhook' AND contact=%s""",
+                (contact,),
+            )
+        job = claim("webhook")
+        self.assertEqual(job["contact"], contact)
+        self.age(contact, 13)
+        sweep()
+        process(job)
+        lead = next(l for l in snapshot("webhook")["leads"] if l["contact"] == contact)
+        self.assertEqual(lead["state"], "review")
+        self.assertIn("Assumir o atendimento", lead["review"])
+        self.assertIsNone(lead["verdict"])
+
+        self.assertEqual(self.alerts(contact), ["Revisão em risco"])
+
+    def test_receipt_on_time_with_overdue_review(self):
+        contact = self.receive("R1")
+        self.age(contact, 16)
+        with db() as c:
+            c.execute(
+                """UPDATE receipts SET sent_at=now()-interval '16 minutes'
+                         WHERE run_id='webhook' AND contact=%s""",
+                (contact,),
+            )
+        sweep()
+        sweep()
+        self.assertEqual(self.alerts(contact), ["Revisão vencida"])
+        lead = next(l for l in snapshot("webhook")["leads"] if l["contact"] == contact)
+        self.assertTrue(lead["on_time"])
+
+    def test_missing_receipt_is_monitored_after_triage(self):
+        contact = self.receive("R2")
+        with db() as c:
+            c.execute("DELETE FROM receipts WHERE run_id='webhook' AND contact=%s", (contact,))
+            c.execute(
+                "UPDATE leads SET state='ready' WHERE run_id='webhook' AND contact=%s", (contact,)
+            )
+        self.age(contact, 12)
+        sweep()
+        self.age(contact, 16)
+        sweep()
+        sweep()
+        self.assertEqual(self.alerts(contact), ["SLA em risco", "SLA vencido"])
+
+    def test_other_batch_cannot_mask_stalled_queue(self):
+        slow, active = self.batch("normal"), self.batch("normal")
+        with db() as c:
+            c.execute(
+                "UPDATE leads SET next_try=now()-interval '2 minutes' WHERE run_id=ANY(%s)",
+                ([slow, active],),
+            )
+        job = claim(active)
+        sweep()
+        for run, expected in ((slow, 1), (active, 0)):
+            self.assertEqual(
+                sum(t["kind"] == "Fila parada" for t in snapshot(run)["trace"]), expected
+            )
+        process(job)
+        self.finish(slow)
+        self.finish(active)
+
+    def test_stalled_queue_alerts_once(self):
+        run = self.batch("normal")
+        with db() as c:
+            c.execute("UPDATE leads SET next_try=now() WHERE state='working'")
+            c.execute(
+                "UPDATE leads SET next_try=now()-interval '2 minutes' WHERE run_id=%s", (run,)
+            )
+        self.assertEqual(health()["queue"], "parada")
+        sweep()
+        sweep()
+        self.assertEqual(sum(t["kind"] == "Fila parada" for t in snapshot(run)["trace"]), 1)
+        self.finish(run)
+
+    def test_invalid_entry_is_kept(self):
+        body = {"id_evento": "Q1", "canal": "Meta", "email": "q1@novo", "horario": "10:00"}
+        with self.assertRaises(ValidationError) as failure:
+            Event(**body)
+        with db() as c:
+            contact, reason = quarantine(c, body, failure.exception.errors())
+            self.assertEqual(quarantine(c, body, failure.exception.errors())[0], contact)
+        self.assertIn("empresa_dominio: ausente", reason)
+        self.assertIn("email: inválido", reason)
+        item = next(q for q in snapshot("webhook")["quarantine"] if q["contact"] == contact)
+        self.assertEqual(item["deliveries"], 2)
+        self.assertIn("q1@novo", item["payload"])
+        with db() as c:
+            c.execute("UPDATE quarantine SET due_at=now() WHERE '#'||id=%s", (contact,))
+        sweep()
+        self.assertEqual(self.alerts(contact), ["Revisão vencida"])
+        resolve("webhook", Resolution(contact=contact, note="Contato corrigido"))
+        item = next(q for q in snapshot("webhook")["quarantine"] if q["contact"] == contact)
+        self.assertIsNotNone(item["resolved_at"])
+        self.assertEqual(snapshot("demo")["quarantine"], [])
+        with db() as c:
+            broken = [{"loc": ("body", 13), "type": "json_invalid"}]
+            self.assertIn("corpo: inválido", quarantine(c, '{"id":', broken)[1])
+
+    def test_quarantine_flags_truncation_and_hashes_full_payload(self):
+        with db() as c:
+            a, reason = quarantine(c, "x" * 9000, [])
+            b, _ = quarantine(c, "x" * 9000 + "y", [])
+        self.assertNotEqual(a, b)
+        self.assertIn("truncado", reason)
+        items = {q["contact"]: q for q in snapshot("webhook")["quarantine"]}
+        self.assertEqual(len(items[a]["payload"]), 8000)
+
+    def test_extra_field_does_not_lose_lead(self):
+        self.assertEqual(Event(**rows("events")[0], form_id="123").id_evento, "E01")
+
+    def test_unexpected_error_is_visible_and_ends_in_review(self):
+        run = self.batch("normal")
+        with (
+            patch.object(worker, "enrich", side_effect=KeyError("etapa")),
+            self.assertLogs(level="ERROR") as logs,
+        ):
+            for _ in range(60):
+                with db() as c:
+                    c.execute(
+                        "UPDATE leads SET next_try=now() WHERE run_id=%s AND state='retry'", (run,)
+                    )
+                if not step(run):
+                    break
+        self.assertIn("Traceback", logs.output[0])
+        self.assertIn("evento E02", logs.output[0])
+        s = snapshot(run)
+        for l in s["leads"]:
+            if l["eligible"]:
+                self.assertEqual((l["state"], l["attempts"]), ("review", 3))
+                self.assertTrue(l["on_time"])
+        detail = next(t["detail"] for t in s["trace"] if t["kind"] == "Falha no worker")
+        self.assertRegex(detail, r"KeyError em worker\.py:\d+ \(process\)")
+
+    def test_enrichment_cascade(self):
+        leads = {l["first_event"]: l for l in self.finish("demo")["leads"]}
+        ready = {i for i, l in leads.items() if l["state"] == "ready"}
+        self.assertEqual(ready, {"E02", "E06", "E09", "E10", "E13", "E14"})
+        self.assertTrue(all(leads[i]["porte"] and leads[i]["segmento"] for i in ready))
+        self.assertEqual(leads["E02"]["provider"], "Cadastro A")
+        self.assertEqual(leads["E10"]["provider"], "Cadastro B")
+        self.assertEqual(leads["E14"]["provider"], "Cadastro A + Cadastro B")
+        self.assertEqual((leads["E14"]["porte"], leads["E14"]["segmento"]), ("Grande", "Energia"))
+
+    def test_missing_profile_never_reaches_agent(self):
+        run = self.batch("429")
+        with patch.object(worker, "triage", wraps=worker.triage) as agent:
+            leads = {l["first_event"]: l for l in self.finish(run)["leads"]}
+        ready = {i for i, l in leads.items() if l["state"] == "ready"}
+        self.assertEqual(ready, {"E02", "E06", "E10"})
+        for i in ("E09", "E13", "E14"):
+            self.assertEqual(leads[i]["state"], "review")
+            self.assertIn("Sem porte", leads[i]["review"])
+            self.assertIsNone(leads[i]["agent"])
+        for call in agent.call_args_list:
+            self.assertTrue(call.args[0]["porte"] and call.args[0]["segmento"])
+
+    def test_same_person_in_both_pipelines(self):
+        def crm(*values):
+            with db() as c:
+                c.cursor().executemany("INSERT INTO crm VALUES (%s,%s,%s,'Novo','')", values)
+
+        def clean():
+            with db() as c:
+                c.execute("DELETE FROM crm WHERE lead_id LIKE 'T%'")
+
+        self.addCleanup(clean)
+        crm(
+            ("T1", "duo@doisfunis.example", "Key Accounts"),
+            ("T2", " DUO@doisfunis.example", "Pipe Imobiliária"),
+            ("T3", "ana@colegas.example", "Key Accounts"),
+            ("T4", "rui@colegas.example", "Pipe Imobiliária"),
+            ("T5", "eva@repetida.example", "Key Accounts"),
+            ("T6", "eva@repetida.example", "Key Accounts"),
+        )
+        for name, domain in (("duo", "doisfunis"), ("ana", "colegas"), ("eva", "repetida")):
+            self.receive(
+                "F" + name, email=f"{name}@{domain}.example", empresa_dominio=domain + ".example"
+            )
+        s = snapshot("webhook")
+        lead = next(l for l in s["leads"] if l["contact"] == "duo@doisfunis.example")
+        self.assertEqual((lead["state"], lead["eligible"]), ("review", False))
+        self.assertIn("dois funis", lead["review"])
+        self.assertIsNone(lead["sent_at"])
+        status = {a["domain"]: a["status"] for a in s["accounts"]}
+        self.assertEqual(status["doisfunis.example"], "Pessoa nos dois funis")
+        self.assertEqual(status["colegas.example"], "Fora da planilha")
+        self.assertEqual(status["repetida.example"], "Revisar duplicidade")
+
+    def test_replay_ignores_email_case(self):
+        run = self.batch("normal")
+        event = Event(**rows("events")[1])
+        with db() as c:
+            upper = event.model_copy(update={"email": event.email.upper()})
+            self.assertEqual(ingest(c, run, upper), "replay")
+            with self.assertRaises(Collision):
+                ingest(c, run, event.model_copy(update={"email": "outro@betaexemplo.com.br"}))
+
+    def test_alert_delivery_retries_without_loss(self):
+        received, replies = [], [500]
+
+        class Channel(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                code = replies.pop() if replies else 204
+                if code == 204:
+                    received.extend(Alerts.model_validate_json(body).alertas)
+                self.send_response(code)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Channel)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}"
+        run = self.batch("sla")
+        with self.assertRaises(HTTPError):
+            dispatch(url)
+        self.assertTrue(all(t["delivered_at"] is None for t in snapshot(run)["trace"]))
+        while dispatch(url):
+            pass
+        mine = [a for a in received if a.lote == run]
+        self.assertEqual(len(mine), 11)
+        self.assertEqual({a.tipo for a in mine}, {"Alerta SLA"})
+        self.assertEqual(len({a.id for a in received}), len(received))
+        self.assertNotIn("@", json.dumps([a.model_dump() for a in received]))
+        self.finish(run)

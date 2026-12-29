@@ -1,48 +1,53 @@
-# Identidade, resposta e reconciliação
+# Pipeline de leads B2B
 
 ```mermaid
 flowchart TD
-  A[LP · Meta · WhatsApp · App] --> B[Webhook validado]
-  B --> C[(PostgreSQL · evento único por lote e ID)]
-  C --> D{Pessoa identificada?}
-  D -->|Sem e-mail| H[Revisão humana]
-  D -->|E-mail normalizado| E{Política de contato}
-  F[HubSpot · dois funis] --> E
-  S[Planilha · evidência auxiliar] --> E
-  E -->|Conflito| H
-  E -->|Descartado ou reunião agendada| X[Bloquear cadência]
-  E -->|Elegível| R[Uma confirmação simulada por contato]
-  R --> Q[Fila persistente · enriquecimento com retry]
-  Q --> L[Agente · validar JSON em código]
-  L -->|Falha ou cadastro ausente| H
-  L -->|Qualificar| T[Análise comercial por SDR]
-  C --> P[SQL por domínio e dashboard]
+  A[LP · Meta · WhatsApp · App] --> B[Webhook]
+  B -->|Inválido| H[Quarentena ou revisão humana]
+  B -->|Válido| C[(PostgreSQL · eventos e identidade)]
+  C --> D{Política de contato}
+  F[HubSpot · dois funis] --> D
+  D -->|Identidade incerta ou conflito| H
+  D -->|Descartado ou reunião agendada| X[Bloquear nova abordagem]
+  D -->|Elegível| R[Confirmação simulada única]
+  R --> Q[Fila · cadastro A com retry e complemento B]
+  Q -->|Perfil incompleto| H
+  Q -->|Perfil completo| L[Agente e validação por código]
+  L -->|Falha ou dúvida| H
+  L -->|Qualificar| T[Análise comercial]
+  C -.-> M[Monitor de prazos e alertas]
+  M -->|Triagem travada| H
+  C --> P[Reconciliação SQL e painel]
   F --> P
-  S --> P
-  H --> P
+  S[Planilha da operação] --> P
 ```
 
-## Quem decide cada campo
+## Fontes e identidade
 
-PostgreSQL consolida eventos, identidade, recibos, tarefas e trilha de decisões. O CRM é a referência de estágio e funil. A planilha sinaliza divergências. As duas entradas comerciais são fotografias estáticas. Nenhuma integração grava em serviços externos.
+O PostgreSQL centraliza o histórico de eventos, contatos, recibos, decisões e tarefas. O CRM define estágio e funil. A planilha ajuda a detectar divergências e pode suspender uma abordagem. As duas fontes comerciais são fotografias estáticas.
 
-- **Evento** — chave única por lote e ID. Repetir o mesmo conteúdo devolve `replay`. O mesmo ID com conteúdo diferente devolve HTTP 409. Outro evento para a mesma pessoa entra como toque e preserva as UTMs originais.
-- **Pessoa** — usar o e-mail sem espaços externos e em minúsculas nos dois funis. E01 e E12 são Ana. E03 e E15 têm apenas domínio e seguem separados. Domínio serve para comparar contas. E14 e E19 mantêm Facebook como primeira origem e Google como última. E05 não reescreve a campanha ausente de E02.
-- **Negócio** — preservar cada ID do HubSpot. Se houver dois negócios, mesmo entre Key Accounts e Pipe Imobiliária, suspender a abordagem e pedir confirmação de proprietário, intenção e negócio ativo. A mesma pessoa pode ter negócios legítimos distintos. Em Elisa, C04 e C05 conflitam e a planilha tampouco resolve o estágio. Em Marcos, C10 descartado prevalece sobre a nova captura E17.
-- **Atribuição** — painel ordena os toques por horário do dia e ID. Em produção, usar data, fuso e ID imutável do provedor. Uma UTM incompleta permanece desconhecida. Origem do canal e origem de mídia são conceitos separados.
+- **Evento.** A chave é lote e ID. Repetição idêntica após normalização retorna `replay`. O mesmo ID com conteúdo divergente retorna 409. Um novo ID para a mesma pessoa preserva mais um toque, sem novo recibo.
+- **Pessoa.** A chave de contato é o e-mail sem espaços externos e em minúsculas, comum aos dois funis. E01 e E12 são Ana. E03 e E15 ficam separados porque domínio identifica a conta, sem comprovar identidade pessoal.
+- **Negócio.** Preservar os IDs do CRM. Se um e-mail aparecer em Key Accounts e Pipe Imobiliária, suspender a abordagem até validar negócio ativo e proprietário. Dois colegas no mesmo domínio podem estar em funis diferentes. Um descarte tem prioridade de bloqueio. No caso de Elisa, os dois negócios estão no mesmo funil e há divergência de estágio.
+- **Atribuição.** O painel ordena os toques por horário e ID. Em E14 e E19, Facebook é a primeira origem e Google a última. A campanha de E05 não preenche retroativamente a lacuna de E02. Para vários dias, o evento precisaria incluir data e fuso.
 
-## O que conta como resposta
+## Dois controles de prazo
 
-No laboratório, cada entrada identificada e elegível representa uma solicitação que admite uma confirmação transacional. Não se presume permissão para prospecção. A origem LP, Meta, App ou WhatsApp sozinha não demonstraria essa permissão em produção.
+| Controle | Quem entra | O que encerra o prazo |
+| --- | --- | --- |
+| SLA de primeira resposta | Contatos elegíveis | Recibo da confirmação simulada, até 15 minutos após a entrada |
+| Prazo interno de revisão | Pendências humanas e quarentena | Registro da conclusão pelo responsável |
 
-O recibo simulado é gravado na mesma transação da entrada antes de qualquer dependência de IA. No lote, o relógio virtual parte do horário do evento e avança dois segundos ou 12 minutos na contingência. No webhook, mede-se da recepção no servidor até o registro do recibo. O alerta de risco ocorre aos 12 minutos no cenário de contingência. Todos os alertas ficam na trilha do painel. Encaminhamento humano não conta como resposta.
+Nos webhooks, ambos usam a entrada como referência. Adotei 15 minutos também como limite interno da demonstração. Aos 12 minutos, o monitor alerta sobre recibos ausentes e passa triagens travadas para revisão, invalidando a reserva do worker. Aos 15, sinaliza separadamente cada pendência que continua aberta. Uma revisão vencida não altera o SLA de uma resposta pontual.
 
-Dos 14 contatos identificados, dois ficam bloqueados e um tem conflito. Assim, há 11 confirmações elegíveis. Os dois eventos sem e-mail também ficam fora desse denominador. Com o agente simulado, seis contatos seguem para qualificação e oito casos ficam em revisão, incluindo cinco já confirmados sem vínculo no CRM.
+O recibo é gravado na transação de entrada, antes de consultar a IA. O laboratório usa tempo virtual de dois segundos ou 12 minutos no cenário de contingência. O webhook usa o relógio do servidor. O monitor observa filas paradas por lote em ambos os modos e aplica os prazos reais somente a webhooks.
 
 ## Falhas e limites
 
-O worker reserva tarefas por 30 segundos com `FOR UPDATE SKIP LOCKED`. Não mantém uma transação aberta durante a chamada de IA. A versão da reserva impede uma resposta antiga de substituir o resultado atual. Uma interrupção pode repetir a inferência, mas o recibo continua único.
+- **Entrada inválida.** A API registra uma prévia de até 8.000 caracteres do conteúdo serializado e retorna 202. O resumo SHA-256 considera o conteúdo completo para reconhecer reenvios. Campos extras em eventos válidos são ignorados.
+- **Fila.** O worker reserva a tarefa por 30 segundos com `FOR UPDATE SKIP LOCKED`. A transação termina antes de chamar o modelo. A versão da reserva impede que um resultado antigo substitua uma decisão posterior. Uma retomada pode repetir a inferência.
+- **Enriquecimento.** E06 e E11 simulam HTTP 429. O atraso respeita `Retry-After`, espera exponencial e variação aleatória. Após três tentativas ou retorno incompleto, B preenche as lacunas de A. Sem porte ou segmento, o caso segue direto para uma pessoa. Os dados de [enriquecimento](../data/enriquecimento.csv) são fictícios.
+- **Agente.** Só pode sugerir qualificação ou revisão. O código valida a saída e exige revisão se faltar cadastro no CRM ou se o modelo falhar. Erros inesperados do worker geram registro de arquivo e linha e revisão após três falhas.
+- **Alertas.** O monitor roda em processo separado. Agrupa até 50 alertas urgentes e tenta enviá-los por até uma hora. Uma falha prolongada pode impedir a entrega. O destino deve deduplicar por ID caso o envio ocorra e a confirmação falhe.
 
-O enriquecimento mockado simula HTTP 429 em E06 e E11. A espera respeita o maior valor entre `Retry-After` e o atraso exponencial, mais uma variação aleatória. Após três tentativas ou numa ausência de cadastro, a segunda fonte verifica cobertura na planilha. O modelo só sugere qualificação ou revisão. O código valida a saída e envia erros, timeouts e falta de cadastro para pessoas.
-
-Antes de operar com clientes reais, seria preciso autenticar webhooks, validar permissões e canais, segregar organizações, definir retenção e substituir o recibo local por uma fila transacional com chave idempotente, confirmação do provedor e monitor independente de prazos. A simulação não comprova entrega externa nem atendimento humano em 15 minutos.
+Em produção, seria necessário autenticar webhooks, validar permissões e canais de contato, definir retenção dos dados e monitorar o próprio monitor. O canal simulado precisaria de uma fila de envio com chave idempotente e confirmação do provedor. O recibo local comprova a decisão da automação, sem demonstrar entrega externa ou atendimento humano.
