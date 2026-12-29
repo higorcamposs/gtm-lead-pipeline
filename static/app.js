@@ -59,15 +59,16 @@ const dot = (i) => `<i class="dot" style="background:${colors[i]}"></i>`;
 const line = (label, val) =>
   `<div class="row"><span class="muted">${esc(label)}</span><span>${esc(val ?? "—")}</span></div>`;
 const status = (l) =>
-  l.resolved_at
-    ? pill("Revisado", "blue")
-    : l.review
-      ? pill("Revisão humana", "orange")
-      : {
-          ready: pill("Triagem concluída", "green"),
-          blocked: pill("Bloqueado"),
-          retry: pill("Nova tentativa", "orange"),
-        }[l.state] || pill("Processando", "violet");
+  l.state === "blocked"
+    ? pill(l.review && !l.resolved_at ? "Bloqueado · Revisão humana" : "Bloqueado")
+    : l.resolved_at
+      ? pill("Revisado", "blue")
+      : l.review
+        ? pill("Revisão humana", "orange")
+        : {
+            ready: pill("Triagem concluída", "green"),
+            retry: pill("Nova tentativa", "orange"),
+          }[l.state] || pill("Processando", "violet");
 const metric = (title, val, sub, ic, i) =>
   `<div class="card metric"><div class="split">${esc(title)}<span class="tile ${types[i]}">${icon(ic)}</span></div><strong>${esc(val)}</strong><small>${esc(sub)}</small></div>`;
 const table = (titles, body) =>
@@ -112,7 +113,7 @@ const sla = (l) =>
         : l.delay < 1
           ? "< 1 s"
           : Math.round(l.delay) + " s"
-      : "Pendente";
+      : "Sem recibo";
 
 function chart() {
   const ev = data.events,
@@ -360,7 +361,13 @@ function detail(key) {
   selected = key;
   const ev = eventsFor(l),
     touch = (e) =>
-      e.canal + " · " + (e.utm_source || "origem ausente") + " / " + (e.utm_campaign || "campanha ausente");
+      e.canal +
+      " · " +
+      e.empresa_dominio +
+      " · " +
+      (e.utm_source || "origem ausente") +
+      " / " +
+      (e.utm_campaign || "campanha ausente");
   const trail = (a, b) => `<div class="timeline">${esc(a)}<p>${esc(b)}</p></div>`;
   drawer(
     pretty(l),
@@ -369,7 +376,7 @@ function detail(key) {
  ${line("Porte", l.porte)}${line("Segmento", l.segmento)}${line("Fonte de enriquecimento", l.provider)}${line("Tentativas", l.attempts)}${line("Agente", l.agent)}${l.verdict ? line("Recomendação", l.verdict.action) : ""}
  ${l.review ? `<h3>Motivos da revisão</h3><div>${reviewReasons(l)}</div>${run === "webhook" && openReview(l) ? line("Revisar até", clock(l.due_at)) : ""}${l.note ? line("Conclusão", l.note) : pending(l) ? "<p>Aguardando triagem.</p>" : reviewForm}` : ""}
  <h3>Histórico de atribuição</h3>
- ${ev.length > 1 ? `<p class="touch-info">Entrada inicial · ${esc(l.first_event)}. Novos toques preservam suas UTMs sem disparar outra resposta ou triagem.</p>` : ""}${ev.map((e, i) => trail(timeOf(e) + " · " + e.id_evento + (i === 0 ? " · Primeiro toque" : i === ev.length - 1 ? " · Último toque" : ""), touch(e))).join("")}
+ ${ev.length > 1 ? `<p class="touch-info">Entrada inicial · ${esc(l.first_event)}. Cada toque mantém suas UTMs. Um conflito pode suspender a qualificação sem gerar outra resposta.</p>` : ""}${ev.map((e, i) => trail(timeOf(e) + " · " + e.id_evento + (i === 0 ? " · Primeiro toque" : i === ev.length - 1 ? " · Último toque" : ""), touch(e))).join("")}
  <h3>Trilha da execução</h3>${data.trace
    .filter((t) => t.contact === key)
    .reverse()

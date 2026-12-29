@@ -41,7 +41,7 @@ curl -sS http://127.0.0.1:8077/webhook -H 'Content-Type: application/json' \
   -d '{"id_evento":"W01","canal":"LP","email":"contato@empresa.example","empresa_dominio":"empresa.example","horario":"10:05","utm_source":"google","utm_campaign":"busca"}'
 ```
 
-Selecione **Webhooks** no painel. Repita o comando para obter `replay`, mesmo alternando maiúsculas e minúsculas no e-mail. Alterar o conteúdo mantendo o mesmo ID devolve 409. Um ID novo com o mesmo e-mail registra `touch`. O laboratório não sobrescreve esse histórico. O escopo de deduplicação da demonstração é um lote. Para produção contínua, definir também janela de reabertura de oportunidades.
+Selecione **Webhooks** no painel. Repita o comando para obter `replay`, mesmo alternando maiúsculas e minúsculas no e-mail. Alterar o conteúdo mantendo o mesmo ID devolve 409. Um ID novo com o mesmo e-mail retorna `touch` quando a política permite o contato. Um domínio conflitante leva a `review` e um descarte no CRM leva a `blocked`. Nenhum deles gera outra resposta. O laboratório não sobrescreve esse histórico. O escopo de deduplicação da demonstração é um lote. Para produção contínua, definir também janela de reabertura de oportunidades.
 
 Uma entrada inválida retorna 202 com `quarantine` e aparece em **Revisão humana** no lote **Webhooks**. O painel mostra até 8.000 caracteres e avisa quando a prévia foi truncada. Campos extras do provedor são ignorados.
 
@@ -60,7 +60,7 @@ docker compose stop worker
 docker compose start worker
 ```
 
-O **SLA de primeira resposta** mede somente contatos elegíveis. Nos webhooks, a falta de recibo gera alerta aos 12 minutos e vencimento aos 15. O **prazo interno de revisão** usa os mesmos marcos, com alertas separados para revisões e quarentena. Aos 12 minutos, triagens travadas passam para uma pessoa. Erros inesperados aparecem no painel com arquivo e linha. O traceback completo fica em `docker compose logs worker`.
+O **SLA de primeira resposta** mede somente contatos elegíveis. Nos webhooks, se faltar o recibo aos 12 minutos, o monitor alerta, suspende a qualificação e pede conferência humana, inclusive após a triagem. Aos 15 minutos registra o vencimento se o recibo continuar ausente. O sistema mantém bloqueios e evita reenvio automático. O **prazo interno de revisão** usa os mesmos marcos, com alertas separados para revisões e quarentena. Aos 12 minutos, triagens travadas passam para uma pessoa. Erros inesperados aparecem no painel com arquivo e linha. O traceback completo fica em `docker compose logs worker`.
 
 ### Alertas fora do painel
 

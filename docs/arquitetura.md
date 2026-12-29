@@ -9,14 +9,15 @@ flowchart TD
   F[HubSpot · dois funis] --> D
   D -->|Identidade incerta ou conflito| H
   D -->|Descartado ou reunião agendada| X[Bloquear nova abordagem]
-  D -->|Elegível| R[Confirmação simulada única]
+  D -->|Novo toque sem restrição| V[Preservar histórico e decisão]
+  D -->|Primeira entrada elegível| R[Confirmação simulada única]
   R --> Q[Fila · cadastro A com retry e complemento B]
   Q -->|Perfil incompleto| H
   Q -->|Perfil completo| L[Agente e validação por código]
   L -->|Falha ou dúvida| H
   L -->|Qualificar| T[Análise comercial]
   C -.-> M[Monitor de prazos e alertas]
-  M -->|Triagem travada| H
+  M -->|Triagem travada ou recibo ausente| H
   C --> P[Reconciliação SQL e painel]
   F --> P
   S[Planilha da operação] --> P
@@ -37,6 +38,10 @@ A triagem usa o primeiro evento aceito para aquele contato no lote (`first_event
 
 Bruno entrou pelo Meta em E02 sem campanha. Em E05, a landing page registrou `meta_b2b`. Mesmo que os dois eventos já estejam disponíveis quando o worker começar, o agente recebe `canal=Meta` e `utm_completa=false`. E05 fica no histórico sem alterar a decisão, reiniciar o SLA, gerar outro recibo ou chamar o agente outra vez.
 
+A cada novo ID, o sistema consulta novamente as restrições comerciais. Se o segundo toque de Bruno declarasse outra empresa, a conta passaria para revisão. Um descarte no CRM ou uma reunião já marcada bloquearia a abordagem. O bloqueio tem prioridade e um toque posterior sem conflito não libera o contato.
+
+A mudança invalida a reserva do worker e retira a recomendação da tela. A trilha preserva decisões anteriores. A elegibilidade, o recibo e o prazo da primeira resposta permanecem ligados à entrada original.
+
 Essa regra evita abordar duas vezes quem só mudou de canal. Uma limitação é que um novo pedido explícito de reunião também não dispara requalificação automática. Em produção, eu encaminharia esse sinal ao responsável para validar a intenção, o negócio ativo e eventuais bloqueios antes de uma nova abordagem.
 
 ## Dois controles de prazo
@@ -46,11 +51,11 @@ Essa regra evita abordar duas vezes quem só mudou de canal. Uma limitação é 
 | SLA de primeira resposta | Contatos elegíveis | Recibo da confirmação simulada, até 15 minutos após a entrada |
 | Prazo interno de revisão | Pendências humanas e quarentena | Registro da conclusão pelo responsável |
 
-Nos webhooks, ambos usam a entrada como referência. Adotei 15 minutos também como limite interno da demonstração. Aos 12 minutos, o monitor alerta sobre recibos ausentes e passa triagens travadas para revisão, invalidando a reserva do worker. Aos 15, sinaliza separadamente cada pendência que continua aberta. Uma revisão vencida não altera o SLA de uma resposta pontual.
+Nos webhooks, ambos usam a entrada como referência. Adotei 15 minutos também como limite interno da demonstração. Aos 12 minutos, uma triagem travada ou a falta do recibo exige revisão humana. Se a triagem já terminou, a falta do recibo também suspende a qualificação. O monitor mantém eventuais bloqueios comerciais. A equipe deve conferir o canal antes de qualquer reenvio, pois a mensagem pode ter chegado. Aos 15, sinaliza separadamente cada pendência que continua aberta. Uma revisão vencida não altera o SLA de uma resposta pontual.
 
 O recibo é gravado na transação de entrada, antes de consultar a IA. O laboratório usa tempo virtual de dois segundos ou 12 minutos no cenário de contingência. O webhook usa o relógio do servidor. O monitor observa filas paradas por lote em ambos os modos e aplica os prazos reais somente a webhooks.
 
-Cada contato tem uma tarefa de revisão por lote. Motivos distintos ficam na mesma tarefa, na ordem em que surgiram. Repetir o mesmo motivo não gera outro alerta de revisão. Ao atualizar um banco existente, o sistema recupera os motivos da trilha de execução e mantém as conclusões já registradas.
+Cada contato tem uma tarefa de revisão por lote. Motivos distintos ficam na mesma tarefa, na ordem em que surgiram. A repetição de uma varredura ou de um ID não reabre uma tarefa concluída. Um motivo novo ou outro evento conflitante pode reabri-la. A conclusão anterior permanece na trilha. Ao atualizar um banco existente, o sistema recupera os motivos da trilha de execução e mantém as conclusões já registradas.
 
 ## Falhas e limites
 

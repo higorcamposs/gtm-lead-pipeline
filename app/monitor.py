@@ -69,20 +69,28 @@ def sweep():
             (RISK, QUEUED),
         ).fetchall():
             key = (lead["run_id"], lead["contact"])
-            if lead["missing_receipt"]:
-                # Conferir a entrega antes de qualquer reenvio evita uma segunda abordagem.
+            open_review = lead["open_review"]
+            stuck = lead["state"] in QUEUED
+            missing = lead["missing_receipt"]
+            receipt_reason = "Sem recibo de primeira resposta. Conferir o canal de entrega."
+            timeout_reason = "Triagem não concluída a tempo. Assumir o atendimento."
+            if missing:
+                # A entrega pode ter ocorrido. Conferir com o provedor antes de reenviar.
                 kind = "SLA vencido" if lead["late"] else "SLA em risco"
-                once(c, key, kind, "Sem recibo de primeira resposta. Conferir o canal de entrega.")
-            if lead["state"] in QUEUED:
-                # Avançar a reserva descarta um resultado tardio do worker.
-                why = "Triagem não concluída a tempo. Assumir o atendimento."
+                once(c, key, kind, receipt_reason)
+                if review(c, key, receipt_reason):
+                    open_review = True
+            if stuck or (missing and lead["state"] == "ready"):
+                # Nunca substituir um bloqueio comercial por uma revisão de entrega.
                 c.execute(
-                    """UPDATE leads SET state='review',reason=%s,lease=lease+1
+                    """UPDATE leads SET state='review', reason=%s, lease=lease+1, verdict=NULL
                        WHERE run_id=%s AND contact=%s""",
-                    (why, *key),
+                    (timeout_reason if stuck else receipt_reason, *key),
                 )
-                review(c, key, why)
-            if lead["open_review"] or lead["state"] in QUEUED:
+            if stuck:
+                review(c, key, timeout_reason)
+                open_review = True
+            if open_review:
                 review_alert(c, key, lead["late"])
 
         for item in c.execute(

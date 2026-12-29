@@ -242,19 +242,89 @@ class Pipeline(unittest.TestCase):
         lead = next(l for l in snapshot("webhook")["leads"] if l["contact"] == contact)
         self.assertTrue(lead["on_time"])
 
-    def test_missing_receipt_is_monitored_after_triage(self):
-        contact = self.receive("R2")
+    def without_receipt(self, contact):
         with db() as c:
             c.execute("DELETE FROM receipts WHERE run_id='webhook' AND contact=%s", (contact,))
-            c.execute(
-                "UPDATE leads SET state='ready' WHERE run_id='webhook' AND contact=%s", (contact,)
-            )
+
+    def lead(self, contact, run="webhook"):
+        return next(l for l in snapshot(run)["leads"] if l["contact"] == contact)
+
+    def test_missing_receipt_is_monitored_after_triage(self):
+        contact = self.receive(
+            "R2", email="joao@kappaexemplo.com.br", empresa_dominio="kappaexemplo.com.br"
+        )
+        self.finish("webhook")
+        self.assertEqual(self.lead(contact)["state"], "ready")
+        self.without_receipt(contact)
+        self.age(contact, 11)
+        sweep()
+        self.assertIsNone(self.lead(contact)["review"])
         self.age(contact, 12)
         sweep()
+        sweep()
+        lead = self.lead(contact)
+        self.assertEqual(lead["state"], "review")
+        self.assertIn("Sem recibo", lead["review"])
+        self.assertIsNone(lead["verdict"])
+        self.assertIsNone(lead["sent_at"])
+        self.assertTrue(lead["eligible"])
         self.age(contact, 16)
         sweep()
         sweep()
-        self.assertEqual(self.alerts(contact), ["SLA em risco", "SLA vencido"])
+        self.assertEqual(
+            self.alerts(contact),
+            ["SLA em risco", "Revisão em risco", "SLA vencido", "Revisão vencida"],
+        )
+        actions = [t["kind"] for t in snapshot("webhook")["trace"] if t["contact"] == contact]
+        self.assertEqual(actions.count("Resposta"), 1)
+        self.assertEqual(actions.count("Revisão"), 1)
+        resolve("webhook", Resolution(contact=contact, note="Entrega verificada"))
+        sweep()
+        self.assertEqual(self.lead(contact)["note"], "Entrega verificada")
+
+    def test_missing_receipt_and_stuck_triage_share_one_task(self):
+        contact = self.receive("R3")
+        self.without_receipt(contact)
+        self.age(contact, 16)
+        sweep()
+        sweep()
+        lead = self.lead(contact)
+        self.assertEqual(lead["state"], "review")
+        self.assertEqual(len(lead["review_reasons"]), 2)
+        self.assertIn("Sem recibo", " ".join(lead["review_reasons"]))
+        self.assertIn("Assumir o atendimento", " ".join(lead["review_reasons"]))
+        self.assertEqual(self.alerts(contact), ["SLA vencido", "Revisão vencida"])
+
+    def test_new_receipt_problem_reopens_closed_review(self):
+        contact = self.receive("R4")
+        self.receive("R4b", email=contact, empresa_dominio="outra.example")
+        resolve("webhook", Resolution(contact=contact, note="Identidade conferida"))
+        self.without_receipt(contact)
+        self.age(contact, 12)
+        sweep()
+        sweep()
+        lead = self.lead(contact)
+        self.assertEqual(len(lead["review_reasons"]), 2)
+        self.assertIsNone(lead["resolved_at"])
+        self.assertIsNone(lead["note"])
+        self.assertTrue(
+            any(
+                t["contact"] == contact and t["detail"] == "Identidade conferida"
+                for t in snapshot("webhook")["trace"]
+            )
+        )
+
+    def test_missing_receipt_cannot_release_block(self):
+        contact = self.receive("R5")
+        with db() as c:
+            c.execute(
+                "UPDATE leads SET state='blocked' WHERE run_id='webhook' AND contact=%s", (contact,)
+            )
+        self.without_receipt(contact)
+        self.age(contact, 12)
+        sweep()
+        self.assertEqual(self.lead(contact)["state"], "blocked")
+        self.assertIn("Sem recibo", self.lead(contact)["review"])
 
     def test_other_batch_cannot_mask_stalled_queue(self):
         slow, active = self.batch("normal"), self.batch("normal")
@@ -478,6 +548,90 @@ class Pipeline(unittest.TestCase):
         )
         self.assertEqual([l["first_event"] for l in s["leads"]], ["E02"])
         self.assertEqual(sum(t["kind"] == "Resposta" for t in s["trace"]), 1)
+
+    def test_conflict_overrides_triage_but_preserves_receipt(self):
+        first = Event(**rows("events")[1])
+        conflict = Event(**rows("events")[4]).model_copy(
+            update={"empresa_dominio": "outra.example"}
+        )
+        for state in ("pending", "working", "retry", "ready"):
+            with self.subTest(state=state):
+                run = uuid4().hex
+                with db() as c:
+                    c.execute(
+                        "INSERT INTO runs(id,scenario) VALUES (%s,%s)",
+                        (run, "429" if state == "retry" else "normal"),
+                    )
+                    ingest(c, run, first)
+                if state != "pending":
+                    job = claim(run)
+                    if state != "working":
+                        process(job)
+                before = self.lead(first.email, run)
+                self.assertEqual(before["state"], state)
+                with db() as c:
+                    self.assertEqual(ingest(c, run, conflict), "review")
+                    self.assertEqual(ingest(c, run, conflict), "replay")
+                if state == "working":
+                    process(job)
+                self.assertIsNone(claim(run))
+                with db() as c:
+                    self.assertEqual(
+                        ingest(c, run, first.model_copy(update={"id_evento": "later"})), "touch"
+                    )
+                after = self.lead(first.email, run)
+                self.assertEqual(after["state"], "review")
+                self.assertIn("Domínio", after["review"])
+                self.assertIsNone(after["verdict"])
+                self.assertGreater(after["lease"], before["lease"])
+                for field in ("first_event", "eligible", "received_at", "due_at", "sent_at"):
+                    self.assertEqual(after[field], before[field])
+                s = snapshot(run)
+                self.assertEqual(len(s["events"]), 3)
+                self.assertEqual(sum(t["kind"] == "Resposta" for t in s["trace"]), 1)
+
+    def test_conflict_reopens_only_on_new_event(self):
+        contact = self.receive("T100")
+        event = Event(
+            **{
+                **rows("events")[1],
+                "email": contact,
+                "id_evento": "T101",
+                "empresa_dominio": "outra.example",
+            }
+        )
+        self.assertEqual(webhook(event)["result"], "review")
+        resolve("webhook", Resolution(contact=contact, note="Conferido"))
+        self.assertEqual(webhook(event)["result"], "replay")
+        self.assertIsNotNone(self.lead(contact)["resolved_at"])
+        self.assertEqual(
+            webhook(event.model_copy(update={"id_evento": "T102"}))["result"], "review"
+        )
+        lead = self.lead(contact)
+        self.assertIsNone(lead["resolved_at"])
+        self.assertEqual(lead["review_reasons"], [lead["reason"]])
+
+    def test_later_crm_block_wins_over_worker_and_subsequent_touches(self):
+        run = self.batch("normal")
+        job = claim(run)
+        e = Event(**rows("events")[1])
+        self.assertEqual(job["contact"], e.email)
+        with db() as c:
+            c.execute("UPDATE crm SET estagio='Descartado' WHERE email=%s", (e.email,))
+            self.assertEqual(
+                ingest(c, run, e.model_copy(update={"id_evento": "discard"})), "blocked"
+            )
+            c.execute("UPDATE crm SET estagio='Novo' WHERE email=%s", (e.email,))
+            ingest(
+                c,
+                run,
+                e.model_copy(update={"id_evento": "conflict", "empresa_dominio": "outra.example"}),
+            )
+        process(job)
+        lead = self.lead(e.email, run)
+        self.assertEqual((lead["state"], lead["stage"]), ("blocked", "Descartado"))
+        self.assertIsNone(lead["verdict"])
+        self.assertIsNotNone(lead["sent_at"])
 
     def test_replay_ignores_email_case(self):
         run = self.batch("normal")

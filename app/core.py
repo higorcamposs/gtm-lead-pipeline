@@ -56,17 +56,22 @@ def log(c, key, kind, detail, alert=False):
     )
 
 
-def review(c, key, reason):
+def review(c, key, reason, *, new_touch=False):
     # A mesma tarefa reúne os motivos distintos na ordem em que surgiram.
     saved = c.execute(
         """INSERT INTO reviews(run_id,contact,reason,reasons) VALUES (%s,%s,%s,ARRAY[%s]::text[])
            ON CONFLICT (run_id,contact) DO UPDATE
-           SET reasons=array_append(reviews.reasons, EXCLUDED.reason)
-           WHERE NOT (EXCLUDED.reason=ANY(reviews.reasons))""",
-        (*key, reason, reason),
+           SET resolved_at=NULL, note=NULL,
+               reasons=CASE WHEN EXCLUDED.reason=ANY(reviews.reasons) THEN reviews.reasons
+                            ELSE array_append(reviews.reasons, EXCLUDED.reason) END
+           WHERE NOT (EXCLUDED.reason=ANY(reviews.reasons))
+              OR (%s AND reviews.resolved_at IS NOT NULL)""",
+        (*key, reason, reason, new_touch),
     )
+    # O histórico mantém a conclusão anterior. Uma varredura repetida não a reabre.
     if saved.rowcount:
         log(c, key, "Revisão", reason, True)
+    return bool(saved.rowcount)
 
 
 def policy(c, event):
@@ -216,7 +221,23 @@ def ingest(c, run, e, scenario="normal", received=None):
             "Novo toque",
             f"{e.id_evento} · {e.canal}. Identidade já conhecida, sem novo envio.",
         )
-        return "touch"
+        if state == "pending":
+            return "touch"
+        # Só restringir. Um bloqueio prevalece e a elegibilidade original mede o SLA.
+        # O UPDATE serializa com o worker e invalida qualquer reserva já em andamento.
+        changed = c.execute(
+            """UPDATE leads SET state=%s, reason=%s, funil=%s, stage=%s,
+                      lease=lease+1, verdict=NULL
+               WHERE run_id=%s AND contact=%s AND state<>'blocked'""",
+            (state, why, funnel, stage, *key),
+        )
+        if not changed.rowcount:
+            return "blocked"
+        if state == "review":
+            review(c, key, why, new_touch=True)
+        else:
+            log(c, key, "Bloqueio", why)
+        return state
     log(c, key, "Entrada", f"{e.id_evento} · {e.canal} · {stage}")
     if state == "review":
         review(c, key, why)
